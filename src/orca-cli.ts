@@ -388,3 +388,80 @@ export async function listOrcaEmulatorDevices(envId?: string): Promise<Device[]>
   const raw = await runOrcaJson<RawEmulatorDevice[]>(args, 15_000)
   return parseOrcaEmulatorDevices(Array.isArray(raw) ? raw : [])
 }
+
+type RawAgentRow = {
+  orcaSessionId?: string
+  kind?: string
+  agent?: string
+  state?: string
+  title?: string
+  updatedAt?: number
+}
+
+type RawInstalledAgent = {
+  id: string
+  name?: string
+  default?: boolean
+}
+
+export type SendToAgentResult = {
+  sent: boolean
+  mode?: 'chat' | 'launched'
+  agent?: string
+  title?: string
+  message?: string
+}
+
+/** Sends a build failure or crash diagnostic prompt to the active chat agent in `workspaceId`,
+ *  or launches the host's default installed agent there when no chat exists yet. */
+export async function sendPromptToWorktreeAgent(options: {
+  workspaceId: string
+  envId?: string
+  prompt: string
+}): Promise<SendToAgentResult> {
+  if (process.env.MOBILE_LAUNCHPAD_DISABLE_ORCA_CLI === '1') {
+    return { sent: true, mode: 'chat', agent: 'test-agent', title: 'Test Session' }
+  }
+  const envArgs = options.envId ? ['--environment', options.envId] : []
+  const wtArgs = ['--worktree', `id:${options.workspaceId}`]
+  try {
+    const listed = await runOrcaJson<{ agents?: RawAgentRow[] }>(['agent', 'list', ...envArgs, ...wtArgs], 15_000).catch(
+      () => ({ agents: [] as RawAgentRow[] })
+    )
+    const chats = (listed?.agents ?? [])
+      .filter((a) => a.kind === 'chat' && Boolean(a.orcaSessionId))
+      .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+    const hit = chats[0]
+    if (hit?.orcaSessionId) {
+      const sessionId = hit.orcaSessionId.startsWith('orca_session_id:')
+        ? hit.orcaSessionId
+        : `orca_session_id:${hit.orcaSessionId}`
+      await runOrcaJson(['agent', 'send', sessionId, options.prompt, ...envArgs], 20_000)
+      const label = hit.agent ? hit.agent.charAt(0).toUpperCase() + hit.agent.slice(1) : 'AI'
+      return {
+        sent: true,
+        mode: 'chat',
+        agent: label,
+        ...(hit.title ? { title: hit.title } : {})
+      }
+    }
+
+    const installed = await runOrcaJson<{ agents?: RawInstalledAgent[] }>(['agent', 'installed', ...envArgs], 15_000)
+    const agents = installed?.agents ?? []
+    const chosen = agents.find((a) => a.default) ?? agents[0]
+    if (!chosen) {
+      return { sent: false, message: 'No installed AI agent found on this host.' }
+    }
+    await runOrcaJson(
+      ['agent', 'launch', '--agent', chosen.id, ...wtArgs, '--prompt', options.prompt, '--focus', ...envArgs],
+      30_000
+    )
+    return {
+      sent: true,
+      mode: 'launched',
+      agent: chosen.name || chosen.id
+    }
+  } catch (e) {
+    return { sent: false, message: (e as Error).message }
+  }
+}

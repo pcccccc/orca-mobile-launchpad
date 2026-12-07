@@ -163,6 +163,22 @@ test('a failed build reports its errors and log tail', async () => {
     assert.deepEqual(s.run.errors, ['Foo.swift:3:1: error: boom', '** BUILD FAILED **'])
     assert.match(s.run.logTail ?? '', /BUILD FAILED/)
     assert.ok(host.callsOf('notifications.show').length >= 1)
+
+    const tailRes = await worker.request('log.tail', { kind: 'build' })
+    assert.equal(tailRes.ok, true)
+    assert.match(tailRes.content ?? '', /BUILD FAILED/)
+
+    const prevDisableCli = process.env.MOBILE_LAUNCHPAD_DISABLE_ORCA_CLI
+    process.env.MOBILE_LAUNCHPAD_DISABLE_ORCA_CLI = '1'
+    try {
+      const fixRes = await worker.request('ai.fix', {})
+      assert.equal(fixRes.sent, true)
+      assert.equal(fixRes.mode, 'chat')
+    } finally {
+      if (prevDisableCli === undefined) delete process.env.MOBILE_LAUNCHPAD_DISABLE_ORCA_CLI
+      else process.env.MOBILE_LAUNCHPAD_DISABLE_ORCA_CLI = prevDisableCli
+    }
+
     await worker.deactivate()
   } finally {
     await rm(root, { recursive: true, force: true })

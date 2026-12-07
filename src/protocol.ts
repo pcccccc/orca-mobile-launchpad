@@ -23,8 +23,15 @@ declare module 'orca' {
     stop: { input: { path?: string; key?: string }; output: LaunchpadState }
     /** Shows the worktree at `key` / `path` in Orca, or its run's terminal. */
     'worktree.show': { input: { path: string; key?: string; terminal?: boolean }; output: { shown: boolean } }
-    /** Opens the last run's build log or crash report in Console (downloads remote logs first). */
-    'log.open': { input: { kind: 'build' | 'crash' }; output: { opened: boolean } }
+    /** Opens a run's build log or crash report in the default text editor (downloads remote logs first). */
+    'log.open': { input: { kind: 'build' | 'crash'; key?: string; path?: string }; output: { opened: boolean; path?: string; error?: string } }
+    /** Reads the formatted tail of a run's live console or build log for inline display. */
+    'log.tail': { input: { key?: string; path?: string; kind?: 'out' | 'build' }; output: { ok: boolean; content?: string; error?: string } }
+    /** Sends a build failure or crash summary + log tail to the worktree's AI chat agent (or launches the default agent). */
+    'ai.fix': {
+      input: { key?: string; path?: string }
+      output: { sent: boolean; mode?: 'chat' | 'launched'; agent?: string; title?: string; message?: string }
+    }
     /** Attaches the current (or requested) simulator/emulator/Android device and opens the live preview panel. */
     'preview.open': { input: { udid?: string; key?: string }; output: { attached: boolean; previewUrl?: string; message?: string } }
     /** Current Device Preview panel state (active device, host, mode). */

@@ -15,6 +15,7 @@
    * - 30x30 uniform icon tiles, single accent CTA, restrained destructive tint on hover
    */
   :root {
+    color-scheme: dark;
     --bg: var(--orca-bg, #161618);
     --surface: #1d1d20;
     --surface-subtle: rgba(255, 255, 255, 0.032);
@@ -43,6 +44,7 @@
     --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
   }
   html.light {
+    color-scheme: light;
     --bg: var(--orca-bg, #f6f6f8);
     --surface: #ffffff;
     --surface-subtle: rgba(0, 0, 0, 0.024);
@@ -70,6 +72,13 @@
   }
 
   * { box-sizing: border-box; }
+  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.16); border-radius: 99px; }
+  ::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.28); }
+  html.light ::-webkit-scrollbar-thumb { background: rgba(0, 0, 0, 0.16); }
+  html.light ::-webkit-scrollbar-thumb:hover { background: rgba(0, 0, 0, 0.28); }
+  ::-webkit-scrollbar-corner { background: transparent; }
   html, body {
     margin: 0; padding: 0; min-height: 100%; width: 100%;
     background: var(--bg); color: var(--ink);
@@ -507,8 +516,30 @@
   .empty h3 { margin: 2px 0 0; font-size: 13.5px; font-weight: 600; letter-spacing: -0.01em; color: var(--ink); }
   .empty p { margin: 0; font-size: 12px; color: var(--ink-3); max-width: 260px; line-height: 1.5; }
 
-  /* Error banner */
-  .err-text { font-size: 12px; color: var(--danger); padding: 0 2px; }
+  /* Error banner & compact error summary inset */
+  .err-text {
+    font-size: 12px; color: var(--danger); padding: 0 2px; line-height: 1.5;
+    min-width: 0; max-width: 100%; overflow-wrap: anywhere; word-break: break-word;
+  }
+  .err-inset {
+    margin-top: 14px; padding: 10px 12px; border-radius: 8px;
+    width: 100%; min-width: 0; max-width: 100%;
+    background: var(--danger-tint);
+    box-shadow: inset 0 0 0 0.5px var(--danger-line);
+    font: 11.5px/1.55 var(--mono); color: var(--danger);
+    user-select: text; -webkit-user-select: text;
+  }
+  .err-inset-text {
+    overflow-wrap: anywhere; word-break: break-word;
+    display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  .ai-status {
+    display: flex; align-items: center; gap: 6px;
+    font-size: 11.5px; line-height: 1.45; color: var(--ok);
+    min-width: 0; overflow-wrap: anywhere;
+  }
+  .ai-status.err { color: var(--danger); }
+  .ai-status svg { width: 13px; height: 13px; flex-shrink: 0; }
   .link-btn { color: var(--accent); font-size: 12px; font-weight: 500; padding: 0 6px; height: 28px; border-radius: 6px; }
   .link-btn:hover { background: rgba(10, 132, 255, 0.10); }
 
@@ -548,6 +579,8 @@ let destTab = readPref('destTab', 'simulators');
 let buildOpen = false;
 let logOpen = false;
 let liveLogOpen = readPref('liveLogOpen', true);
+let inlineLogs = {};
+let aiFeedback = {};
 let schemesKey = null;
 let hostKey = null;
 let tokenDraft = '';
@@ -581,6 +614,8 @@ const ICO = {
   check: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m3.5 8.5 3 3 6-6.5"/></svg>',
   plus: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 3.25v9.5M3.25 8h9.5"/></svg>',
   folder: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.25 4.5A1.5 1.5 0 0 1 3.75 3h2.6l1.3 1.5h4.6a1.5 1.5 0 0 1 1.5 1.5v5.5a1.5 1.5 0 0 1-1.5 1.5h-8.5a1.5 1.5 0 0 1-1.5-1.5v-7Z"/></svg>',
+  sparkle: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.25 9.4 6.6 13.75 8 9.4 9.4 8 13.75 6.6 9.4 2.25 8 6.6 6.6 8 2.25Z"/></svg>',
+  doc: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M4.25 2.25h5l3 3v8.5a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-10.5a1 1 0 0 1 1-1Z"/><path d="M9 2.25v3.25h3.25"/><path d="M5.75 8.5h4.5M5.75 11h3"/></svg>',
   rocket: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 6.5 6.5 9.5"/><path d="M13.5 2.5c-3.5 0-6.2 1.2-8 3L3 6.2 4.8 8 8 11.2 9.8 13l.7-2.5c1.8-1.8 3-4.5 3-8Z"/><path d="M3.25 10.5c-.9.5-1.25 1.75-1.25 3 1.25 0 2.5-.35 3-1.25"/></svg>'
 };
 
@@ -771,6 +806,97 @@ function wsKey(ws) {
   return ws.environment ? 'env:' + ws.environment.id + ':' + ws.path : ws.path;
 }
 
+function shortenPaths(text, wsPath) {
+  if (!text) return '';
+  let out = String(text);
+  if (wsPath) {
+    const prefix = wsPath.endsWith('/') ? wsPath : wsPath + '/';
+    out = out.split(prefix).join('');
+  }
+  return out;
+}
+
+function renderAiFeedback(key) {
+  const fb = aiFeedback[key];
+  if (!fb) return '';
+  return `<div class="ai-status${fb.tone === 'err' ? ' err' : ''}">${fb.tone === 'err' ? '' : ICO.check}<span>${esc(fb.text)}</span></div>`;
+}
+
+async function sendToAi(key, path) {
+  const tag = 'ai:' + (key || 'focused');
+  busy = tag;
+  delete aiFeedback[key || 'focused'];
+  render();
+  try {
+    const payload = key && key !== 'focused' ? { key, ...(path ? { path } : {}) } : {};
+    const res = await window.orca.plugin.request('ai.fix', payload, { timeoutMs: 40000 });
+    if (res && res.sent) {
+      const label = res.mode === 'launched'
+        ? 'Launched ' + (res.agent || 'AI') + ' to fix this'
+        : 'Sent to ' + (res.agent || 'AI') + (res.title ? ' · ' + res.title : '');
+      aiFeedback[key || 'focused'] = { tone: 'ok', text: label };
+    } else {
+      aiFeedback[key || 'focused'] = { tone: 'err', text: (res && res.message) || 'Could not reach AI agent' };
+    }
+  } catch (e) {
+    aiFeedback[key || 'focused'] = { tone: 'err', text: (e && e.message) || String(e) };
+  } finally {
+    busy = null;
+    render();
+  }
+}
+
+async function toggleInlineLog(key, path, kind, forceReload) {
+  const cur = inlineLogs[key];
+  if (cur && cur.open && !forceReload) {
+    inlineLogs[key] = { ...cur, open: false };
+    render();
+    return;
+  }
+  inlineLogs[key] = { open: true, loading: true, content: (cur && cur.content) || '', error: null };
+  render();
+  try {
+    const res = await window.orca.plugin.request('log.tail', { key, path, kind: kind || 'out' }, { timeoutMs: 20000 });
+    if (res && res.ok) {
+      inlineLogs[key] = { open: true, loading: false, content: res.content || '', error: null };
+    } else {
+      inlineLogs[key] = { open: true, loading: false, content: '', error: (res && res.error) || 'Log unavailable' };
+    }
+  } catch (e) {
+    inlineLogs[key] = { open: true, loading: false, content: '', error: (e && e.message) || String(e) };
+  }
+  render();
+}
+
+function renderInlineLogPanel(key, path, kind) {
+  const entry = inlineLogs[key];
+  if (!entry || !entry.open) return '';
+  const body = entry.loading && !entry.content
+    ? '<span class="log-muted">Loading log…</span>'
+    : entry.error
+      ? '<span class="log-err">' + esc(entry.error) + '</span>'
+      : renderLogLinesHtml(entry.content || '');
+  const count = logLineCountLabel(entry.content || '');
+  return `
+    <div class="live-log open">
+      <div class="live-log-head">
+        <button type="button" class="live-log-toggle" data-act="inline-log-close" data-key="${esc(key)}">
+          ${ICO.terminal}
+          <span>Console output</span>
+          <span class="live-log-count">${esc(count)}</span>
+        </button>
+        <div class="live-log-actions">
+          <button type="button" class="live-log-mini" data-act="inline-log-reload" data-key="${esc(key)}" data-path="${esc(path || '')}" data-kind="${esc(kind || 'out')}" title="Refresh log">${ICO.refresh}</button>
+          <button type="button" class="live-log-mini" data-act="inline-log-close" data-key="${esc(key)}" title="Hide">
+            <svg class="live-log-chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m4.5 6.25 3.5 3.5 3.5-3.5"/></svg>
+          </button>
+        </div>
+      </div>
+      <pre class="live-log-body" data-live-log="inline:${esc(key)}">${body}</pre>
+    </div>
+  `;
+}
+
 function renderLogLinesHtml(text) {
   if (!text) return '<span class="log-muted">Waiting for build output…</span>';
   return text.split('\n').map((line) => {
@@ -824,6 +950,13 @@ function renderOtherRuns(s) {
     const canPrev = Boolean(r.destinationUdid && r.destinationKind && r.platform && supportsPreview({ platform: r.platform, kind: r.destinationKind, osFamily: r.destinationOsFamily }));
     const dur = r.phase === 'running' && r.startedAt ? formatDuration(r.startedAt) : '';
     const prog = active ? progressOf(r) : 0;
+    const key = wsKey(ws);
+    const isRemote = Boolean(ws.environment);
+    const errRaw = r.phase === 'crashed' ? (r.crashTitle || 'Crashed') : ((r.errors && r.errors[0]) || r.message || 'Build failed');
+    const errShort = shortenPaths(errRaw, ws.path);
+    const hasLog = Boolean(r.phase === 'crashed' ? r.crashPath : r.logPath);
+    const aiBusy = busy === 'ai:' + key;
+    const logPanelOpen = Boolean(inlineLogs[key] && inlineLogs[key].open);
 
     return `
       <div class="card${isErr ? ' is-danger' : ''}">
@@ -856,18 +989,31 @@ function renderOtherRuns(s) {
             </div>
             <div class="progress-track"><div class="progress-fill" data-prog-bar="other:${idx}" style="width:${prog}%"></div></div>
           </div>
-          ${renderLiveLogBox(wsKey(ws), r.liveLog, '')}
+          ${renderLiveLogBox(key, r.liveLog, '')}
         ` : isErr ? `
-          <div class="err-text" style="margin-top:14px">${esc(r.phase === 'crashed' ? (r.crashTitle || 'Crashed') : ((r.errors && r.errors[0]) || r.message || 'Build failed'))}</div>
+          <div class="err-inset"><div class="err-inset-text">${esc(errShort)}</div></div>
         ` : ''}
+
+        ${!active ? renderInlineLogPanel(key, ws.path, isErr ? 'build' : 'out') : ''}
+        ${aiFeedback[key] ? `<div style="margin-top:10px">${renderAiFeedback(key)}</div>` : ''}
 
         <div class="hairline"></div>
 
         <div class="actions-row">
-          ${canPrev ? `<button type="button" class="btn btn-primary" data-act="other-preview" data-idx="${idx}" ${busy ? 'disabled' : ''}>${ICO.preview}<span>Preview</span></button>` : ''}
-          ${s.canNavigate && r.terminalId ? `<button type="button" class="btn btn-secondary" data-act="other-term" data-idx="${idx}" ${busy ? 'disabled' : ''}>${ICO.terminal}<span>Terminal</span></button>` : ''}
-          ${s.canNavigate ? `<button type="button" class="btn btn-ghost" data-act="other-ws" data-idx="${idx}" ${busy ? 'disabled' : ''}>${ICO.branch}<span>Worktree</span></button>` : ''}
-          ${live ? `<button type="button" class="btn btn-danger-quiet actions-end" data-act="other-stop" data-idx="${idx}" ${busy ? 'disabled' : ''}>${ICO.stop}<span>Stop</span></button>` : ''}
+          ${isErr ? `
+            <button type="button" class="btn btn-primary" data-act="other-ai-fix" data-idx="${idx}" ${busy ? 'disabled' : ''}>${ICO.sparkle}<span>${aiBusy ? 'Sending…' : 'Fix with AI'}</span></button>
+            ${hasLog ? `<button type="button" class="btn btn-secondary" data-act="other-open-log" data-idx="${idx}" ${busy ? 'disabled' : ''}>${ICO.doc}<span>${r.phase === 'crashed' ? 'Crash report' : 'Open log'}</span></button>` : ''}
+            ${!isRemote && s.canNavigate ? `<button type="button" class="btn btn-ghost" data-act="other-ws" data-idx="${idx}" ${busy ? 'disabled' : ''}>${ICO.branch}<span>Worktree</span></button>` : ''}
+          ` : `
+            ${canPrev ? `<button type="button" class="btn btn-primary" data-act="other-preview" data-idx="${idx}" ${busy ? 'disabled' : ''}>${ICO.preview}<span>Preview</span></button>` : ''}
+            ${isRemote ? (
+              !active ? `<button type="button" class="btn btn-secondary" data-act="other-logs" data-idx="${idx}" ${busy ? 'disabled' : ''}>${ICO.terminal}<span>${logPanelOpen ? 'Hide logs' : 'Logs'}</span></button>` : ''
+            ) : `
+              ${s.canNavigate && r.terminalId ? `<button type="button" class="btn btn-secondary" data-act="other-term" data-idx="${idx}" ${busy ? 'disabled' : ''}>${ICO.terminal}<span>Terminal</span></button>` : ''}
+              ${s.canNavigate ? `<button type="button" class="btn btn-ghost" data-act="other-ws" data-idx="${idx}" ${busy ? 'disabled' : ''}>${ICO.branch}<span>Worktree</span></button>` : ''}
+            `}
+            ${live ? `<button type="button" class="btn btn-danger-quiet actions-end" data-act="other-stop" data-idx="${idx}" ${busy ? 'disabled' : ''}>${ICO.stop}<span>Stop</span></button>` : ''}
+          `}
         </div>
       </div>
     `;
@@ -963,13 +1109,16 @@ function renderLaunchCard(s) {
         ${env ? `<div class="kv-row"><span class="kv-key">Host</span><span class="kv-val">${esc(via ? env.name + ' · ' + via : env.name)}</span></div>` : ''}
       </div>
 
+      ${!active && env && run.phase === 'running' ? renderInlineLogPanel(wsKey(s.workspace), s.workspace.path, 'out') : ''}
+
       ${previewNotice ? `<div class="err-text" style="margin-top:12px;color:var(--warn)">${esc(previewNotice)}</div>` : ''}
 
-      ${canPrev || previewLink || (s.canNavigate && run.terminalId && live) ? `
+      ${canPrev || previewLink || (!env && s.canNavigate && run.terminalId && live) || (env && run.phase === 'running') ? `
         <div class="hairline"></div>
         <div class="actions-row">
           ${canPrev ? `<button type="button" class="btn ${run.phase === 'running' ? 'btn-primary' : 'btn-secondary'}" data-act="open-preview" data-udid="${esc(previewTarget.udid)}" ${busy ? 'disabled' : ''}>${ICO.preview}<span>Preview</span></button>` : ''}
-          ${s.canNavigate && run.terminalId && live ? `<button type="button" class="btn btn-secondary" data-act="open-terminal" ${busy ? 'disabled' : ''}>${ICO.terminal}<span>Terminal</span></button>` : ''}
+          ${env && run.phase === 'running' ? `<button type="button" class="btn btn-secondary" data-act="main-logs" ${busy ? 'disabled' : ''}>${ICO.terminal}<span>${inlineLogs[wsKey(s.workspace)] && inlineLogs[wsKey(s.workspace)].open ? 'Hide logs' : 'Logs'}</span></button>` : ''}
+          ${!env && s.canNavigate && run.terminalId && live ? `<button type="button" class="btn btn-secondary" data-act="open-terminal" ${busy ? 'disabled' : ''}>${ICO.terminal}<span>Terminal</span></button>` : ''}
           ${previewLink ? `<button type="button" class="link-btn" data-act="open-browser">Open in Browser</button>` : ''}
         </div>
       ` : ''}
@@ -1098,25 +1247,39 @@ function renderAlerts(s) {
     `);
   }
   if (s.run.phase === 'failed') {
-    const errs = s.run.errors || [];
+    const wsPath = s.workspace ? s.workspace.path : '';
+    const focusKey = wsKey(s.workspace) || 'focused';
+    const aiBusy = busy === 'ai:' + focusKey;
+    const errs = (s.run.errors || []).map((e) => shortenPaths(e, wsPath));
+    const tail = shortenPaths(s.run.logTail || '', wsPath);
     const showTail = logOpen || errs.length === 0;
     parts.push(`
       <div class="notice danger">
         <div class="notice-title">${esc(s.run.message || 'Build failed')}</div>
         ${errs.length ? `<pre class="code-block">${esc(errs.join('\n'))}</pre>` : ''}
-        ${s.run.logTail && errs.length ? `<button type="button" class="link-btn" style="align-self:flex-start;padding:0" data-act="toggle-log">${logOpen ? 'Hide build log' : 'Show build log'}</button>` : ''}
-        ${s.run.logTail && showTail ? `<pre class="code-block">${esc(s.run.logTail)}</pre>` : ''}
-        ${s.run.logPath ? `<div><button type="button" class="btn btn-secondary" data-act="open-log" data-kind="build">${ICO.preview}<span>Open log in Console</span></button></div>` : ''}
+        ${tail && errs.length ? `<button type="button" class="link-btn" style="align-self:flex-start;padding:0" data-act="toggle-log">${logOpen ? 'Hide build log' : 'Show build log'}</button>` : ''}
+        ${tail && showTail ? `<pre class="code-block">${esc(tail)}</pre>` : ''}
+        <div class="actions-row">
+          <button type="button" class="btn btn-primary" data-act="ai-fix" ${busy ? 'disabled' : ''}>${ICO.sparkle}<span>${aiBusy ? 'Sending…' : 'Fix with AI'}</span></button>
+          ${s.run.logPath ? `<button type="button" class="btn btn-secondary" data-act="open-log" data-kind="build" ${busy ? 'disabled' : ''}>${ICO.doc}<span>Open full log</span></button>` : ''}
+        </div>
+        ${renderAiFeedback(focusKey)}
       </div>
     `);
   }
   if (s.run.phase === 'crashed') {
+    const focusKey = wsKey(s.workspace) || 'focused';
+    const aiBusy = busy === 'ai:' + focusKey;
     parts.push(`
       <div class="notice danger">
         <div class="notice-title">${esc((s.run.scheme || 'App') + ' crashed')}</div>
         <div style="color:var(--ink-2)">${esc(s.run.crashTitle || 'See crash report.')}</div>
         ${s.run.crashSummary ? `<pre class="code-block">${esc(s.run.crashSummary)}</pre>` : ''}
-        ${s.run.crashPath ? `<div><button type="button" class="btn btn-secondary" data-act="open-log" data-kind="crash">${ICO.preview}<span>Open crash report</span></button></div>` : ''}
+        <div class="actions-row">
+          <button type="button" class="btn btn-primary" data-act="ai-fix" ${busy ? 'disabled' : ''}>${ICO.sparkle}<span>${aiBusy ? 'Sending…' : 'Fix with AI'}</span></button>
+          ${s.run.crashPath ? `<button type="button" class="btn btn-secondary" data-act="open-log" data-kind="crash" ${busy ? 'disabled' : ''}>${ICO.doc}<span>Open crash report</span></button>` : ''}
+        </div>
+        ${renderAiFeedback(focusKey)}
       </div>
     `);
   }
@@ -1206,20 +1369,64 @@ root.addEventListener('click', (ev) => {
   if (!btn || !state) return;
   const act = btn.getAttribute('data-act');
 
-  if (act === 'other-preview' || act === 'other-term' || act === 'other-ws' || act === 'other-stop') {
+  if (
+    act === 'other-preview' ||
+    act === 'other-term' ||
+    act === 'other-ws' ||
+    act === 'other-stop' ||
+    act === 'other-logs' ||
+    act === 'other-ai-fix' ||
+    act === 'other-open-log'
+  ) {
     const other = state.otherRuns[Number(btn.getAttribute('data-idx'))];
     if (!other) return;
     const ws = other.workspace;
-    const remoteKey = ws.environment ? { key: wsKey(ws) } : {};
+    const key = wsKey(ws);
+    const remoteKey = ws.environment ? { key } : {};
     if (act === 'other-preview') {
-      void openPreviewFor(other.run.destinationUdid, wsKey(ws));
+      void openPreviewFor(other.run.destinationUdid, key);
     } else if (act === 'other-term') {
       void guarded('show', () => window.orca.plugin.request('worktree.show', { path: ws.path, ...remoteKey, terminal: true }));
     } else if (act === 'other-ws') {
       void guarded('show', () => window.orca.plugin.request('worktree.show', { path: ws.path, ...remoteKey, terminal: false }));
     } else if (act === 'other-stop') {
       void guarded('stop', async () => receiveState(await window.orca.plugin.request('stop', { path: ws.path, ...remoteKey })));
+    } else if (act === 'other-logs') {
+      void toggleInlineLog(key, ws.path, 'out', false);
+    } else if (act === 'other-ai-fix') {
+      void sendToAi(key, ws.path);
+    } else if (act === 'other-open-log') {
+      const kind = other.run.phase === 'crashed' ? 'crash' : 'build';
+      void guarded('log', async () => {
+        const res = await window.orca.plugin.request('log.open', { kind, key, path: ws.path }, { timeoutMs: 25000 });
+        if (res && !res.opened && res.error) errorMsg = res.error;
+      });
     }
+    return;
+  }
+
+  if (act === 'inline-log-close') {
+    const k = btn.getAttribute('data-key');
+    if (k && inlineLogs[k]) {
+      inlineLogs[k] = { ...inlineLogs[k], open: false };
+      render();
+    }
+    return;
+  }
+  if (act === 'inline-log-reload') {
+    const k = btn.getAttribute('data-key');
+    const p = btn.getAttribute('data-path');
+    const kind = btn.getAttribute('data-kind') || 'out';
+    if (k) void toggleInlineLog(k, p, kind, true);
+    return;
+  }
+  if (act === 'main-logs') {
+    if (state.workspace) void toggleInlineLog(wsKey(state.workspace), state.workspace.path, 'out', false);
+    return;
+  }
+  if (act === 'ai-fix') {
+    const k = wsKey(state.workspace) || 'focused';
+    void sendToAi(k, state.workspace ? state.workspace.path : undefined);
     return;
   }
 
@@ -1282,7 +1489,10 @@ root.addEventListener('click', (ev) => {
   } else if (act === 'use-scheme') {
     void updateConfig('scheme', { scheme: btn.getAttribute('data-scheme') });
   } else if (act === 'open-log') {
-    void guarded('log', () => window.orca.plugin.request('log.open', { kind: btn.getAttribute('data-kind') }));
+    void guarded('log', async () => {
+      const res = await window.orca.plugin.request('log.open', { kind: btn.getAttribute('data-kind') }, { timeoutMs: 25000 });
+      if (res && !res.opened && res.error) errorMsg = res.error;
+    });
   } else if (act === 'retry-remote') {
     void guarded('retry', async () => {
       receiveState(await window.orca.plugin.request('state.get', {}, { timeoutMs: 25000 }));

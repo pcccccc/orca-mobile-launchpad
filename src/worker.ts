@@ -16,7 +16,8 @@ import {
   focusRemoteTerminal,
   listOrcaEmulatorDevices,
   listRemoteTerminals,
-  openPluginPanel
+  openPluginPanel,
+  sendPromptToWorktreeAgent
 } from './orca-cli'
 import {
   DEFAULT_CONFIGURATION,
@@ -779,6 +780,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     extra: Partial<RunState>
   ): Promise<void> {
     const key = keyOf(workspace)
+    const latest = runs.get(key)
+    if (!latest || latest.pid !== run.pid || latest.phase === 'stopped') return
     const [word, ...rest] = raw.split(':')
     const phase = word as RunPhase
     const detail = rest.join(':') || undefined
@@ -1492,25 +1495,110 @@ export default function activate(orca: OrcaWorkerApi): void {
     return publish()
   })
 
-  orca.panels.handle('log.open', async ({ kind }) => {
+  function buildAiFixPrompt(workspace: WorkspaceInfo, run: RunState, extraLog?: string): string {
+    const scheme = run.scheme || workspace.name
+    const target = run.destinationName || 'simulator'
+    const hostSuffix = workspace.environment ? ` on remote host ${workspace.environment.name}` : ''
+    if (run.phase === 'crashed') {
+      const summary = (run.crashSummary || extraLog || '').trim().slice(0, 3_500)
+      return [
+        `${scheme} crashed after launching on ${target}${hostSuffix}.`,
+        run.crashTitle ? `Crash: ${run.crashTitle}` : '',
+        run.crashPath ? `Crash report: ${run.crashPath}` : '',
+        summary ? `\nCrash summary:\n\`\`\`\n${summary}\n\`\`\`` : '',
+        '\nPlease diagnose the crash and fix the root cause.'
+      ]
+        .filter(Boolean)
+        .join('\n')
+    }
+    const errs = (run.errors ?? []).slice(0, 12)
+    const tail = (run.logTail || extraLog || '').trim().slice(-3_500)
+    return [
+      `Mobile Launchpad build failed for ${scheme} (${target}${hostSuffix}).`,
+      run.message ? `Status: ${run.message}` : '',
+      run.logPath ? `Full build log: ${run.logPath}` : '',
+      errs.length ? `\nExtracted errors:\n\`\`\`\n${errs.join('\n')}\n\`\`\`` : '',
+      tail ? `\nBuild log tail:\n\`\`\`\n${tail}\n\`\`\`` : '',
+      '\nPlease diagnose the root cause and fix the build error.'
+    ]
+      .filter(Boolean)
+      .join('\n')
+  }
+
+  async function resolveRunTarget(keyOrPath?: string): Promise<{ workspace: WorkspaceInfo; key: string; run: RunState } | null> {
+    if (keyOrPath) {
+      const resolved = resolveRunKey(keyOrPath)
+      if (!resolved) return null
+      const workspace = runWorkspaces.get(resolved)
+      const run = runs.get(resolved)
+      if (!workspace || !run) return null
+      return { workspace, key: resolved, run }
+    }
     const workspace = await ensureFocused()
     const key = keyOf(workspace)
     const run = runs.get(key)
-    const path = kind === 'crash' ? run?.crashPath : run?.logPath
-    if (!path) return { opened: false }
-    let localPath = path
+    if (!run) return null
+    return { workspace, key, run }
+  }
+
+  orca.panels.handle('log.open', async ({ kind, key, path: targetPath }) => {
+    const resolved = await resolveRunTarget(key ?? targetPath)
+    if (!resolved) return { opened: false, error: 'No run log available' }
+    const { workspace, run } = resolved
+    const filePath = kind === 'crash' ? run.crashPath : run.logPath
+    if (!filePath) return { opened: false, error: 'No log file found for this run' }
+    let localPath = filePath
     if (workspace.environment) {
       const backend = await remoteManager.resolve(workspace.environment)
-      const content = await backend.readFile(path, 2 * 1024 * 1024)
+      const content = await backend.readFile(filePath, 2 * 1024 * 1024)
       const dir = join(await workDir(), 'remote-logs')
       await mkdir(dir, { recursive: true, mode: 0o700 })
-      const hash = createHash('sha1').update(`${workspace.environment.id}:${path}`).digest('hex').slice(0, 10)
-      localPath = join(dir, `${hash}-${basename(path)}`)
+      const hash = createHash('sha1').update(`${workspace.environment.id}:${filePath}`).digest('hex').slice(0, 10)
+      localPath = join(dir, `${hash}-${basename(filePath)}`)
       await writeFile(localPath, content, 'utf8')
     }
-    // Console reads both build logs and .ips crash reports on macOS; fall back to `open`.
-    await exec('open', ['-a', 'Console', localPath]).catch(() => exec('open', [localPath]))
-    return { opened: true }
+    // `open -t` opens `.log`/`.ips` reliably in the default text editor on macOS
+    // (modern Console.app silently ignores temp `.log` files outside ~/Library/Logs).
+    if (process.platform === 'darwin') {
+      await exec('open', ['-t', localPath]).catch(() => exec('open', [localPath]))
+    } else {
+      await exec('xdg-open', [localPath]).catch(() => exec('open', [localPath]))
+    }
+    return { opened: true, path: localPath }
+  })
+
+  orca.panels.handle('log.tail', async ({ key, path: targetPath, kind }) => {
+    const resolved = await resolveRunTarget(key ?? targetPath)
+    if (!resolved) return { ok: false, error: 'No active run found' }
+    const { workspace, run } = resolved
+    const filePath = kind === 'build' ? run.logPath || run.outPath : run.outPath || run.logPath
+    if (!filePath) return { ok: false, error: 'No output file recorded for this run' }
+    try {
+      const raw = workspace.environment
+        ? await (await remoteManager.resolve(workspace.environment)).readFile(filePath, 32_768)
+        : await readFileTail(filePath, 32_768)
+      return { ok: true, content: formatLiveLog(raw, 120, 9_000) }
+    } catch (e) {
+      return { ok: false, error: (e as Error).message }
+    }
+  })
+
+  orca.panels.handle('ai.fix', async ({ key, path: targetPath }) => {
+    const resolved = await resolveRunTarget(key ?? targetPath)
+    if (!resolved) return { sent: false, message: 'No failed or crashed run to send' }
+    const { workspace, run } = resolved
+    let extraLog: string | undefined
+    if (run.phase === 'failed' && !run.logTail && run.logPath) {
+      extraLog = workspace.environment
+        ? await (await remoteManager.resolve(workspace.environment)).readFile(run.logPath, 24_576).catch(() => undefined)
+        : await readFileTail(run.logPath, 24_576).catch(() => undefined)
+    }
+    const prompt = buildAiFixPrompt(workspace, run, extraLog ? formatLiveLog(extraLog, 90, 3_500) : undefined)
+    return sendPromptToWorktreeAgent({
+      workspaceId: workspace.id,
+      ...(workspace.environment ? { envId: workspace.environment.id } : {}),
+      prompt
+    })
   })
 
   orca.panels.handle('preview.open', async (input) => openPreview(input?.udid, input?.key))
