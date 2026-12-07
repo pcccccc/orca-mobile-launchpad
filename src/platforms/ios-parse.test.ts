@@ -189,10 +189,13 @@ test('devicectl: includes physical Apple TV (tvOS) devices', () => {
 test('inferAppleOsFamily detects tvOS scheme naming patterns', () => {
   assert.equal(inferAppleOsFamily('AngelLive'), 'ios')
   assert.equal(inferAppleOsFamily('AngelLiveTV'), 'tvos')
+  assert.equal(inferAppleOsFamily('AngelLiveTVOS'), 'tvos')
   assert.equal(inferAppleOsFamily('AngelLive-tvOS'), 'tvos')
   assert.equal(inferAppleOsFamily('TVPlayer'), 'tvos')
   assert.equal(inferAppleOsFamily('AppleTV'), 'tvos')
   assert.equal(inferAppleOsFamily('ActivityApp'), 'ios')
+  assert.equal(preferredScheme(['AngelLiveMacOS', 'AngelLiveTVOS', 'AngelLive'], '/repo/App.xcworkspace', ['AngelLiveMacOS', 'AngelLiveTVOS', 'AngelLive']), 'AngelLiveTVOS')
+  assert.equal(preferredScheme(['AngelLiveMacOS', 'AngelLive'], '/repo/AngelLive.xcworkspace', ['AngelLiveMacOS', 'AngelLive']), 'AngelLive')
 })
 
 test('formatLiveLog strips ANSI escapes, resolves CR progress overwrites, and keeps tail', () => {

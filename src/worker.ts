@@ -33,7 +33,7 @@ import {
   summarizeCrashFile
 } from './platforms'
 import { createSimulator } from './platforms/ios'
-import { extractBuildErrors, formatLiveLog, logTail } from './platforms/ios-parse'
+import { extractBuildErrors, formatLiveLog, inferAppleOsFamily, logTail } from './platforms/ios-parse'
 import { followCommand, isAlive, readFileTail, stopProcessGroup, workDir } from './platforms/runner'
 import { progressOf } from './progress'
 import './protocol'
@@ -1576,6 +1576,31 @@ export default function activate(orca: OrcaWorkerApi): void {
         delete cleared.project
       } else {
         cleared.scheme = undefined
+      }
+    }
+    // Switching between iOS and tvOS targets automatically updates an incompatible saved destination.
+    if (typeof cleared.scheme === 'string' && !('destination' in patch)) {
+      const currentCfg = await readConfig(key)
+      const projPath = cleared.project ?? currentCfg.project
+      const platform = platformOf(projPath, focusedProjects)
+      if (platform === 'ios') {
+        const wantedFamily = inferAppleOsFamily(cleared.scheme)
+        const curDest = currentCfg.destination
+        const curFamily = curDest?.osFamily ?? 'ios'
+        if (!curDest || curDest.platform !== 'ios' || curFamily !== wantedFamily) {
+          const { devices } = await devicesFor(workspace).catch(() => ({ devices: [] as Device[] }))
+          const picked = chooseDestination(
+            'ios',
+            devices,
+            workspace.name,
+            undefined,
+            await lastDestination('ios', workspace.environment?.id),
+            cleared.scheme
+          )
+          if (picked && (picked.osFamily ?? 'ios') === wantedFamily) {
+            cleared.destination = pickDestination(picked)
+          }
+        }
       }
     }
     await writeConfig(key, cleared)

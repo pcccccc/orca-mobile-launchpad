@@ -90,8 +90,8 @@ export function availableDevice(destination: Destination | undefined, devices: r
   return device && (device.kind === 'simulator' || device.state === 'connected') ? device : undefined
 }
 
-/** Where a worktree runs: its own destination while it is available, else the platform's last
- *  used device (in any worktree) while that is available, else the first sensible one. */
+/** Where a worktree runs: its own destination while it is available and matches the scheme's OS
+ *  family, else the platform's last used compatible device, else the first sensible one. */
 export function chooseDestination(
   platform: Platform,
   devices: readonly Device[],
@@ -100,7 +100,14 @@ export function chooseDestination(
   lastUsed: Destination | undefined,
   scheme?: string
 ): Device | undefined {
-  const own = (d: Destination | undefined) => (d?.platform === platform ? availableDevice(d, devices) : undefined)
+  const wantedFamily = platform === 'ios' && scheme ? inferAppleOsFamily(scheme) : undefined
+  const own = (d: Destination | undefined) => {
+    if (d?.platform !== platform) return undefined
+    const hit = availableDevice(d, devices)
+    if (!hit) return undefined
+    if (wantedFamily && (hit.osFamily ?? 'ios') !== wantedFamily) return undefined
+    return hit
+  }
   return (
     own(saved) ??
     own(lastUsed) ??

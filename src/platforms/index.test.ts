@@ -26,4 +26,10 @@ test('the worktree destination first, then the last used one, then the first sen
   // The last used device of the other platform does not count.
   assert.equal(chooseDestination('android', devices, 'web', undefined, phone), emulator)
   assert.equal(chooseDestination('android', [sim], 'web', undefined, emulator), undefined)
+
+  // Switching between iOS and tvOS targets rejects an incompatible OS family saved/last-used destination.
+  const tvSim: Device = { platform: 'ios', kind: 'simulator', udid: 'TV-1', name: 'Apple TV 4K', state: 'shutdown', os: '27.2', osFamily: 'tvos' }
+  const mixed = [...devices, tvSim]
+  assert.equal(chooseDestination('ios', mixed, 'ribbonworm', sim, sim, 'AngelLiveTVOS'), tvSim)
+  assert.equal(chooseDestination('ios', mixed, 'ribbonworm', tvSim, tvSim, 'AngelLive'), sim)
 })

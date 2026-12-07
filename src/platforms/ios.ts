@@ -223,7 +223,15 @@ fi
 if [ "$KIND" = simulator ]; then
   status preparing
   step "Booting simulator"
-  xcrun simctl bootstatus "$UDID" -b > /dev/null || fail "Could not boot the simulator"
+  BOOT_OUT=$(xcrun simctl bootstatus "$UDID" -b 2>&1) || {
+    printf '%s\n' "$BOOT_OUT" >> "$LOG"
+    BOOT_REASON=$(printf '%s\n' "$BOOT_OUT" | grep -v '^[[:space:]]*$' | tail -n 1)
+    if [ -n "$BOOT_REASON" ]; then
+      fail "Could not boot the simulator: $BOOT_REASON"
+    else
+      fail "Could not boot the simulator"
+    fi
+  }
 fi
 
 status building

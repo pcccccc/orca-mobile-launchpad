@@ -109,8 +109,8 @@ export function parseSchemes(json: string): string[] {
   return data.workspace?.schemes ?? data.project?.schemes ?? []
 }
 
-/** Picks the scheme a person most likely means: an app scheme (named like the project first),
- *  else the one named like the project, else the first that is not a test or package scheme. */
+/** Picks the scheme a person most likely means: an iOS/tvOS app scheme (named like the project first),
+ *  skipping macOS-only schemes when mobile targets exist, else the first non-test scheme. */
 export function preferredScheme(
   schemes: readonly string[],
   projectPath: string,
@@ -118,9 +118,11 @@ export function preferredScheme(
 ): string | undefined {
   const base = projectPath.split('/').pop()?.replace(/\.(xcworkspace|xcodeproj)$/, '')
   const apps = appSchemes.filter((a) => schemes.length === 0 || schemes.includes(a))
-  if (apps.length) return (base && apps.find((a) => a === base)) ?? apps[0]
+  const mobileApps = apps.filter((a) => !/(?:macos|osx)/i.test(a))
+  const pool = mobileApps.length ? mobileApps : apps
+  if (pool.length) return (base && pool.find((a) => a === base)) ?? pool[0]
   if (base && schemes.includes(base)) return base
-  return schemes.find((s) => !/(tests?|package|-Package)$/i.test(s)) ?? schemes[0]
+  return schemes.find((s) => !/(tests?|package|-Package|macos|osx)$/i.test(s)) ?? schemes[0]
 }
 
 /** Picks a default destination: a booted simulator named for the worktree, any booted simulator

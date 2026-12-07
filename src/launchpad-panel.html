@@ -155,13 +155,26 @@
   }
   html.light .app-icon::after { box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.10); }
   .title-line {
-    display: flex; align-items: baseline; gap: 7px; min-width: 0;
+    display: flex; align-items: center; gap: 6px; min-width: 0;
   }
   .card-title {
     margin: 0; font-size: 14.5px; font-weight: 600; line-height: 1.2;
     letter-spacing: -0.015em; color: var(--ink);
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
+  .target-btn {
+    min-width: 0; max-width: 100%; padding: 3px 6px; margin-left: -6px;
+    border-radius: 7px; gap: 4px;
+    font-size: 14.5px; font-weight: 600; line-height: 1.2;
+    letter-spacing: -0.015em; color: var(--ink);
+  }
+  .target-btn:hover { background: var(--surface-hover); }
+  .target-btn.open { background: var(--surface-active); }
+  .target-btn-label {
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;
+  }
+  .target-btn svg { width: 13px; height: 13px; color: var(--ink-3); flex-shrink: 0; transition: transform 160ms ease; }
+  .target-btn.open svg { transform: rotate(180deg); }
   .platform-tag {
     font-size: 11.5px; font-weight: 500; color: var(--ink-3); flex-shrink: 0;
   }
@@ -575,6 +588,9 @@ let errorMsg = null;
 let previewNotice = null;
 let previewLink = null;
 let pickerOpen = readPref('pickerOpen', true);
+let targetPickerOpen = false;
+let showAllSchemes = false;
+let showAllDevices = false;
 let destTab = readPref('destTab', 'simulators');
 let buildOpen = false;
 let logOpen = false;
@@ -602,6 +618,7 @@ const ICO = {
   duo: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3.25" width="12" height="9.5" rx="1.75"/><path d="M8 3.25v9.5" stroke-opacity="0.45"/><path d="M6.4 10.8h3.2" stroke-width="1.2"/></svg>',
   ipad: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="2.75" width="11" height="10.5" rx="1.6"/><path d="M6.5 11.25h3"/></svg>',
   tv: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="12" height="8" rx="1.4"/><path d="M5.5 13h5"/></svg>',
+  mac: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2.25" y="2.75" width="11.5" height="8.25" rx="1.4"/><path d="M1.5 12.75h13"/></svg>',
   android: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="4.25" y="2" width="7.5" height="12" rx="1.6"/><circle cx="8" cy="11.75" r="0.6" fill="currentColor" stroke="none"/></svg>',
   preview: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 2.5h4v4"/><path d="M13.5 2.5 7.5 8.5"/><path d="M12.5 9.25v2.75a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 12V5A1.5 1.5 0 0 1 4 3.5h2.75"/></svg>',
   terminal: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m3.5 5 3 3-3 3"/><path d="M8.5 11h4"/></svg>',
@@ -699,6 +716,29 @@ function inferOsFamily(scheme) {
   if (/(?:^|[-_\s])tv(?:$|[-_\s])/i.test(scheme)) return 'tvos';
   if (/[a-z0-9]TV(?:$|[-_\s])/.test(scheme) || /^TV[A-Z0-9_-]/.test(scheme)) return 'tvos';
   return 'ios';
+}
+
+function isMacScheme(scheme) {
+  return Boolean(scheme && /(?:macos|osx)/i.test(scheme));
+}
+
+function schemeKindLabel(scheme, platform, isApp) {
+  if (platform === 'android') return isApp ? 'Android App' : 'Library module';
+  if (isMacScheme(scheme)) return isApp ? 'macOS App · desktop only' : 'macOS target';
+  if (inferOsFamily(scheme) === 'tvos') return isApp ? 'tvOS App' : 'tvOS target';
+  return isApp ? 'iOS App' : 'Library / Package';
+}
+
+function schemeIcon(scheme, platform) {
+  if (platform === 'android') return ICO.android;
+  if (isMacScheme(scheme)) return ICO.mac;
+  if (inferOsFamily(scheme) === 'tvos') return ICO.tv;
+  return ICO.iphone;
+}
+
+function defaultMobileScheme() {
+  const mobile = appSchemes.filter((a) => !isMacScheme(a));
+  return mobile[0] || appSchemes[0] || (schemes && schemes[0]);
 }
 
 function deviceSubline(d) {
@@ -1038,8 +1078,18 @@ function renderLaunchCard(s) {
   const platforms = Array.from(new Set(s.projects.map((p) => p.platform)));
   const proj = s.projects.find((p) => p.path === s.config.project) || s.projects[0];
   const projBase = proj ? proj.label.split('/').pop().replace(/\.(xcworkspace|xcodeproj)$/, '') : 'App';
-  const target = s.config.scheme || (appSchemes[0] || (schemes && schemes[0]));
+  const target = s.config.scheme || defaultMobileScheme();
   const title = target ? targetLabel(s, target) : (proj && proj.name) || projBase;
+  const canSwitchTarget = (appSchemes && appSchemes.length > 1) || (schemes && schemes.length > 1);
+  const targetOsTag = platform === 'android'
+    ? ''
+    : isMacScheme(target)
+      ? 'macOS'
+      : inferOsFamily(target) === 'tvos'
+        ? 'tvOS'
+        : appSchemes.some((a) => inferOsFamily(a) === 'tvos' || isMacScheme(a))
+          ? 'iOS'
+          : '';
   const dest = s.config.destination;
   const devObj = (devices || []).find((d) => dest && d.udid === dest.udid);
   const shortDest = dest ? dest.name.replace(/^.*?[’']s\s+/, '') : 'Automatic';
@@ -1066,7 +1116,13 @@ function renderLaunchCard(s) {
         <div class="identity">
           ${renderAvatar((proj && proj.icon) || run.appIcon, icon, title)}
           <div class="title-line">
-            <h1 class="card-title">${esc(title)}</h1>
+            ${canSwitchTarget ? `
+              <button type="button" class="target-btn${targetPickerOpen ? ' open' : ''}" data-act="toggle-target-picker" title="Switch target / scheme">
+                <span class="target-btn-label">${esc(title)}</span>
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m4.5 6.25 3.5 3.5 3.5-3.5"/></svg>
+              </button>
+            ` : `<h1 class="card-title">${esc(title)}</h1>`}
+            ${targetOsTag ? `<span class="platform-tag">${esc(targetOsTag)}</span>` : ''}
             <span class="config-chip">${esc(s.config.configuration)}</span>
           </div>
         </div>
@@ -1126,27 +1182,82 @@ function renderLaunchCard(s) {
   `;
 }
 
+function renderTargetPicker(s) {
+  if (!targetPickerOpen) return '';
+  const platform = platformOf(s);
+  const currentTarget = s.config.scheme || defaultMobileScheme();
+  const all = schemes || (s.config.scheme ? [s.config.scheme] : []);
+  const rawApps = appSchemes.length > 0 ? appSchemes : all;
+  const apps = [...rawApps].sort((a, b) => Number(isMacScheme(a)) - Number(isMacScheme(b)));
+  const others = all.filter((sc) => !apps.includes(sc));
+  const shown = showAllSchemes ? [...apps, ...others] : apps;
+
+  return `
+    <section class="section">
+      <div class="eyebrow-row">
+        <span class="eyebrow">${platform === 'android' ? 'Modules' : 'Targets'} <span class="eyebrow-count">${apps.length}</span></span>
+        <button type="button" class="icon-btn ghost" data-act="reload-schemes" title="Reload targets" ${busy ? 'disabled' : ''}>${ICO.refresh}</button>
+      </div>
+      ${schemesError ? `<div class="err-text" style="color:var(--warn)">${esc(schemesError)}</div>` : ''}
+      ${schemes === null ? `<div class="skel" style="height:88px;border-radius:12px"></div>` : shown.length > 0 ? `
+        <div class="list-frame">
+          ${shown.map((sc) => {
+            const sel = sc === currentTarget;
+            const isApp = appSchemes.includes(sc);
+            const label = targetLabel(s, sc);
+            return `
+              <button type="button" class="list-row${sel ? ' selected' : ''}" data-act="pick-target" data-scheme="${esc(sc)}" ${busy ? 'disabled' : ''}>
+                <span class="list-row-left">
+                  <span class="icon-tile">${schemeIcon(sc, platform)}</span>
+                  <span class="list-row-text">
+                    <span class="list-row-title">${esc(label)}</span>
+                    <span class="list-row-desc">${esc(schemeKindLabel(sc, platform, isApp))}</span>
+                  </span>
+                </span>
+                <span class="list-row-right">${sel ? ICO.check : ''}</span>
+              </button>
+            `;
+          }).join('')}
+        </div>
+      ` : `<div class="footnote">${ICO.folder}<span>No targets found in this project.</span></div>`}
+      ${others.length > 0 ? `
+        <div>
+          <button type="button" class="link-btn" style="padding:0 2px" data-act="toggle-all-schemes">${showAllSchemes ? 'Hide library schemes' : 'Show ' + others.length + ' other schemes'}</button>
+        </div>
+      ` : ''}
+    </section>
+  `;
+}
+
 function renderPicker(s) {
   if (!pickerOpen) return '';
   const platform = platformOf(s);
-  const all = (devices || []).filter((d) => d.platform === platform);
+  const targetScheme = s.config.scheme || defaultMobileScheme();
+  const wantTv = platform === 'ios' && !isMacScheme(targetScheme) && inferOsFamily(targetScheme) === 'tvos';
+  const allPlat = (devices || []).filter((d) => d.platform === platform);
+  const familyMatched = platform === 'ios' && !showAllDevices
+    ? allPlat.filter((d) => (d.osFamily || 'ios') === (wantTv ? 'tvos' : 'ios'))
+    : allPlat;
+  const hiddenCount = allPlat.length - familyMatched.length;
+  const all = familyMatched.length > 0 ? familyMatched : allPlat;
   const sims = all.filter((d) => d.kind === 'simulator');
   const phys = all.filter((d) => d.kind === 'device');
   const shown = destTab === 'devices' ? phys : sims;
   const chosenUdid = s.config.destination && s.config.destination.udid;
-  const targetScheme = s.config.scheme || appSchemes[0];
-  const wantTv = platform === 'ios' && inferOsFamily(targetScheme) === 'tvos';
   const wtSimName = s.workspace ? s.workspace.name + (wantTv ? ' Apple TV' : ' iPhone') : '';
-  const canMakeWtSim = platform === 'ios' && destTab === 'simulators' && sims.length > 0 && !sims.some((d) => d.name === wtSimName);
+  const canMakeWtSim = platform === 'ios' && !isMacScheme(targetScheme) && destTab === 'simulators' && sims.length > 0 && !sims.some((d) => d.name === wtSimName);
 
   return `
     <section class="section">
       <div class="seg-row">
         <div class="seg-track" role="tablist">
-          <button type="button" class="seg-btn${destTab === 'simulators' ? ' active' : ''}" data-act="tab" data-tab="simulators">${platform === 'android' ? 'Emulators' : 'Simulators'}<span class="seg-count">${sims.length}</span></button>
+          <button type="button" class="seg-btn${destTab === 'simulators' ? ' active' : ''}" data-act="tab" data-tab="simulators">${platform === 'android' ? 'Emulators' : (wantTv ? 'tvOS Simulators' : 'Simulators')}<span class="seg-count">${sims.length}</span></button>
           <button type="button" class="seg-btn${destTab === 'devices' ? ' active' : ''}" data-act="tab" data-tab="devices">Devices<span class="seg-count">${phys.length}</span></button>
         </div>
-        <button type="button" class="icon-btn ghost" data-act="refresh-devices" title="Refresh devices" ${busy ? 'disabled' : ''}>${ICO.refresh}</button>
+        <div style="display:inline-flex;align-items:center;gap:4px">
+          ${platform === 'ios' && (hiddenCount > 0 || showAllDevices) ? `<button type="button" class="link-btn" data-act="toggle-all-devices">${showAllDevices ? (wantTv ? 'tvOS only' : 'iOS only') : 'All (' + allPlat.length + ')'}</button>` : ''}
+          <button type="button" class="icon-btn ghost" data-act="refresh-devices" title="Refresh devices" ${busy ? 'disabled' : ''}>${ICO.refresh}</button>
+        </div>
       </div>
 
       ${devicesError ? `<div class="err-text" style="color:var(--warn)">${esc(devicesError)}</div>` : ''}
@@ -1234,17 +1345,49 @@ function renderBuildSettings(s) {
 
 function renderAlerts(s) {
   const parts = [];
-  const scheme = s.config.scheme;
-  if (scheme && appSchemes.length > 0 && !appSchemes.includes(scheme)) {
+  const platform = platformOf(s);
+  const scheme = s.config.scheme || defaultMobileScheme();
+  if (s.config.scheme && appSchemes.length > 0 && !appSchemes.includes(s.config.scheme)) {
+    const mobileApps = appSchemes.filter((a) => !isMacScheme(a));
+    const suggestions = mobileApps.length ? mobileApps : appSchemes;
     parts.push(`
       <div class="notice warn">
-        <div class="notice-title">${esc(scheme)} doesn't build an app</div>
+        <div class="notice-title">${esc(s.config.scheme)} doesn't build an app</div>
         <div style="color:var(--ink-2)">It looks like a library or package target, so there is nothing to install.</div>
         <div class="actions-row">
-          ${appSchemes.slice(0, 3).map((a) => `<button type="button" class="btn btn-secondary" data-act="use-scheme" data-scheme="${esc(a)}">${ICO.check}<span>Use ${esc(a)}</span></button>`).join('')}
+          ${suggestions.slice(0, 3).map((a) => `<button type="button" class="btn btn-secondary" data-act="use-scheme" data-scheme="${esc(a)}">${ICO.check}<span>Use ${esc(a)}</span></button>`).join('')}
         </div>
       </div>
     `);
+  } else if (platform === 'ios' && scheme && isMacScheme(scheme)) {
+    const mobileApps = appSchemes.filter((a) => !isMacScheme(a));
+    parts.push(`
+      <div class="notice warn">
+        <div class="notice-title">${esc(scheme)} is a macOS target</div>
+        <div style="color:var(--ink-2)">Mobile Launchpad builds and previews iOS, tvOS, and Android targets. Switch to a mobile target to run on a simulator.</div>
+        ${mobileApps.length ? `
+          <div class="actions-row">
+            ${mobileApps.slice(0, 3).map((a) => `<button type="button" class="btn btn-secondary" data-act="use-scheme" data-scheme="${esc(a)}">${ICO.check}<span>Switch to ${esc(a)}</span></button>`).join('')}
+          </div>
+        ` : ''}
+      </div>
+    `);
+  } else if (platform === 'ios' && scheme && s.config.destination && s.config.destination.platform === 'ios') {
+    const schemeFamily = inferOsFamily(scheme);
+    const destFamily = s.config.destination.osFamily || (/apple tv/i.test(s.config.destination.name || '') ? 'tvos' : 'ios');
+    if (schemeFamily !== destFamily) {
+      const matchingApps = appSchemes.filter((a) => !isMacScheme(a) && inferOsFamily(a) === destFamily);
+      parts.push(`
+        <div class="notice warn">
+          <div class="notice-title">Target and device don't match</div>
+          <div style="color:var(--ink-2)">${esc(scheme)} targets ${schemeFamily === 'tvos' ? 'tvOS' : 'iOS'}, while ${esc(s.config.destination.name)} runs ${destFamily === 'tvos' ? 'tvOS' : 'iOS'}.</div>
+          <div class="actions-row">
+            ${matchingApps.slice(0, 2).map((a) => `<button type="button" class="btn btn-secondary" data-act="use-scheme" data-scheme="${esc(a)}">${ICO.check}<span>Switch to ${esc(a)}</span></button>`).join('')}
+            <button type="button" class="btn btn-secondary" data-act="match-device">${ICO.refresh}<span>Pick ${schemeFamily === 'tvos' ? 'Apple TV' : 'iPhone'}</span></button>
+          </div>
+        </div>
+      `);
+    }
   }
   if (s.run.phase === 'failed') {
     const wsPath = s.workspace ? s.workspace.path : '';
@@ -1339,6 +1482,8 @@ function render() {
     chunks.push(renderLaunchCard(s));
     const alerts = renderAlerts(s);
     if (alerts) chunks.push(alerts);
+    const targetPicker = renderTargetPicker(s);
+    if (targetPicker) chunks.push(targetPicker);
     const picker = renderPicker(s);
     if (picker) chunks.push(picker);
     chunks.push(renderBuildSettings(s));
@@ -1430,8 +1575,33 @@ root.addEventListener('click', (ev) => {
     return;
   }
 
-  if (act === 'toggle-picker') {
+  if (act === 'toggle-target-picker') {
+    targetPickerOpen = !targetPickerOpen;
+    if (targetPickerOpen) {
+      pickerOpen = false;
+      writePref('pickerOpen', false);
+      if (schemes === null) void loadSchemes(false);
+    }
+    render();
+  } else if (act === 'pick-target') {
+    const sc = btn.getAttribute('data-scheme');
+    if (sc) {
+      targetPickerOpen = false;
+      showAllDevices = false;
+      void updateConfig('scheme', { scheme: sc });
+    }
+  } else if (act === 'toggle-all-schemes') {
+    showAllSchemes = !showAllSchemes;
+    render();
+  } else if (act === 'toggle-all-devices') {
+    showAllDevices = !showAllDevices;
+    render();
+  } else if (act === 'match-device') {
+    const sc = state.config.scheme || defaultMobileScheme();
+    if (sc) void updateConfig('scheme', { scheme: sc });
+  } else if (act === 'toggle-picker') {
     pickerOpen = !pickerOpen;
+    if (pickerOpen) targetPickerOpen = false;
     writePref('pickerOpen', pickerOpen);
     if (pickerOpen) void loadDevices();
     render();
