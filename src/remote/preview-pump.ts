@@ -55,6 +55,7 @@ export type PreviewFrameChunk = {
   total: number
   mime: 'image/jpeg' | 'image/png'
   mode: 'mjpeg' | 'snapshot'
+  duoInner?: boolean
   chunk: string
 }
 
@@ -68,6 +69,41 @@ type CachedFrame = {
   b64: string
   mime: 'image/jpeg' | 'image/png'
   mode: 'mjpeg' | 'snapshot'
+  duoInner?: boolean
+}
+
+/** Reads width/height from a JPEG SOF marker in <0.02ms without decoding pixels. */
+function readJpegSize(buf: Buffer): { width: number; height: number } | null {
+  if (buf.length < 4 || buf[0] !== 0xff || buf[1] !== 0xd8) return null
+  let i = 2
+  while (i + 9 < buf.length) {
+    if (buf[i] !== 0xff) {
+      i++
+      continue
+    }
+    while (i < buf.length && buf[i] === 0xff) i++
+    if (i >= buf.length) break
+    const marker = buf[i++]!
+    if (marker === 0xd9 || marker === 0xda) break
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue
+    if (i + 2 > buf.length) break
+    const len = buf.readUInt16BE(i)
+    if (len < 2 || i + len > buf.length) break
+    // SOF0..SOF3, SOF5..SOF7, SOF9..SOF11, SOF13..SOF15
+    if (
+      (marker >= 0xc0 && marker <= 0xc3) ||
+      (marker >= 0xc5 && marker <= 0xc7) ||
+      (marker >= 0xc9 && marker <= 0xcb) ||
+      (marker >= 0xcd && marker <= 0xcf)
+    ) {
+      if (i + 7 <= buf.length) {
+        return { height: buf.readUInt16BE(i + 3), width: buf.readUInt16BE(i + 5) }
+      }
+      break
+    }
+    i += len
+  }
+  return null
 }
 
 type Subscriber = {
@@ -199,9 +235,14 @@ export class PreviewStreamPump {
     }
   }
 
-  private pushFrame(b64: string, mime: 'image/jpeg' | 'image/png', mode: 'mjpeg' | 'snapshot'): void {
+  private pushFrame(
+    b64: string,
+    mime: 'image/jpeg' | 'image/png',
+    mode: 'mjpeg' | 'snapshot',
+    duoInner?: boolean
+  ): void {
     this.seq++
-    this.frames.set(this.seq, { seq: this.seq, b64, mime, mode })
+    this.frames.set(this.seq, { seq: this.seq, b64, mime, mode, ...(duoInner ? { duoInner: true } : {}) })
     while (this.frames.size > FRAME_RING_SIZE) {
       const oldest = this.frames.keys().next().value
       if (oldest !== undefined) this.frames.delete(oldest)
@@ -268,6 +309,7 @@ export class PreviewStreamPump {
           total: totalChunks,
           mime: latest.mime,
           mode: latest.mode,
+          ...(latest.duoInner ? { duoInner: true } : {}),
           chunk: latest.b64.slice(start, start + POST_CHUNK_CHARS)
         })
         this.postTimestamps.push(now)
@@ -342,8 +384,16 @@ export class PreviewStreamPump {
             return
           }
           this.lastRawFrame = copy
+          const isFoldable = Boolean(this.target && this.target.platform === 'ios' && /\bduo\b|\bfold\b/i.test(this.target.deviceName))
+          const dim = isFoldable ? readJpegSize(copy) : null
+          // iPhone Duo outer display is 1398x2034 (portrait upright); inner display is 2007x2853 (mounted 90deg CCW).
+          const duoInner = Boolean(dim && Math.max(dim.width, dim.height) >= 2400)
+          if (isFoldable && dim) {
+            if (!duoInner && this.hingeAngle > 15) this.hingeAngle = 0
+            else if (duoInner && this.hingeAngle <= 15) this.hingeAngle = 180
+          }
           this.scaler.submit(copy, (ready) => {
-            this.pushFrame(ready.toString('base64'), 'image/jpeg', 'mjpeg')
+            this.pushFrame(ready.toString('base64'), 'image/jpeg', 'mjpeg', duoInner)
           })
         }
       })
@@ -495,8 +545,11 @@ export class PreviewStreamPump {
       this.scaler.setQuality(preset)
       if (this.lastRawFrame) {
         const raw = this.lastRawFrame
+        const isFoldable = Boolean(this.target && this.target.platform === 'ios' && /\bduo\b|\bfold\b/i.test(this.target.deviceName))
+        const dim = isFoldable ? readJpegSize(raw) : null
+        const duoInner = Boolean(dim && Math.max(dim.width, dim.height) >= 2400)
         this.scaler.submit(raw, (ready) => {
-          this.pushFrame(ready.toString('base64'), 'image/jpeg', 'mjpeg')
+          this.pushFrame(ready.toString('base64'), 'image/jpeg', 'mjpeg', duoInner)
         })
       }
       return { ok: true }

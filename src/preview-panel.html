@@ -625,7 +625,8 @@ let chunkBuffer = null;
 let drawing = false;
 let queuedFrame = null;
 let orientation = 'portrait';
-let appliedRotation = null;
+let appliedRotationDeg = 0;
+let lastDuoInner = false;
 let hingeAngle = 180;
 let appearance = 'light';
 let quality = 'fast';
@@ -691,7 +692,7 @@ function updateHingeUI(angle) {
   }
   const showCrease = Boolean(current && current.isFoldable && hingeAngle > 15 && hingeAngle < 165);
   foldCreaseEl.classList.toggle('show', showCrease);
-  foldCreaseEl.classList.toggle('horizontal', Boolean(appliedRotation));
+  foldCreaseEl.classList.toggle('horizontal', canvasEl.height > canvasEl.width);
 }
 
 function applyState(s) {
@@ -766,41 +767,58 @@ if (typeof ResizeObserver !== 'undefined') {
 }
 window.addEventListener('resize', fitCanvas);
 
-async function drawBase64Frame(b64, mime) {
-  lastFrameData = { b64, mime };
+async function drawBase64Frame(b64, mime, duoInner) {
+  const isInner = typeof duoInner === 'boolean' ? duoInner : lastDuoInner;
+  lastDuoInner = isInner;
+  lastFrameData = { b64, mime, duoInner: isInner };
+  if (current && current.isFoldable) {
+    if (!isInner && hingeAngle > 15) updateHingeUI(0);
+    else if (isInner && hingeAngle <= 15) updateHingeUI(180);
+  }
   const blob = base64ToBlob(b64, mime);
   const bitmap = await createImageBitmap(blob);
   try {
-    const needRotate =
-      orientation !== 'portrait' &&
-      bitmap.height > bitmap.width &&
-      (!current || (current.platform !== 'android' && current.osFamily !== 'tvos'));
-    const targetW = needRotate ? bitmap.height : bitmap.width;
-    const targetH = needRotate ? bitmap.width : bitmap.height;
-    appliedRotation = needRotate ? orientation : null;
+    const canRotate = !current || (current.platform !== 'android' && current.osFamily !== 'tvos');
+    // iPhone Duo's unfolded inner panel (2007x2853) is natively mounted 90deg CCW in raw framebuffer.
+    const baseDeg = canRotate && isInner && bitmap.height > bitmap.width ? 90 : 0;
+    const orientDeg = !canRotate || bitmap.height <= bitmap.width
+      ? 0
+      : orientation === 'landscape_left'
+        ? 90
+        : orientation === 'landscape_right'
+          ? 270
+          : 0;
+    const totalDeg = (baseDeg + orientDeg) % 360;
+    appliedRotationDeg = totalDeg;
+    const swap = totalDeg === 90 || totalDeg === 270;
+    const targetW = swap ? bitmap.height : bitmap.width;
+    const targetH = swap ? bitmap.width : bitmap.height;
     if (canvasEl.width !== targetW || canvasEl.height !== targetH) {
       canvasEl.width = targetW;
       canvasEl.height = targetH;
       fitCanvas();
     }
     ctx.save();
-    if (appliedRotation === 'landscape_left') {
+    if (totalDeg === 90) {
       ctx.translate(targetW, 0);
       ctx.rotate(Math.PI / 2);
-    } else if (appliedRotation === 'landscape_right') {
+    } else if (totalDeg === 180) {
+      ctx.translate(targetW, targetH);
+      ctx.rotate(Math.PI);
+    } else if (totalDeg === 270) {
       ctx.translate(0, targetH);
       ctx.rotate(-Math.PI / 2);
     }
     ctx.drawImage(bitmap, 0, 0);
     ctx.restore();
-    foldCreaseEl.classList.toggle('horizontal', Boolean(appliedRotation));
+    foldCreaseEl.classList.toggle('horizontal', targetH > targetW);
   } finally {
     bitmap.close();
   }
 }
 
-function scheduleDraw(b64, mime, mode) {
-  queuedFrame = { b64, mime, mode };
+function scheduleDraw(b64, mime, mode, duoInner) {
+  queuedFrame = { b64, mime, mode, duoInner };
   if (drawing) return;
   drawing = true;
   (async () => {
@@ -808,7 +826,7 @@ function scheduleDraw(b64, mime, mode) {
       const next = queuedFrame;
       queuedFrame = null;
       try {
-        await drawBase64Frame(next.b64, next.mime);
+        await drawBase64Frame(next.b64, next.mime, next.duoInner);
         dot.className = next.mode === 'mjpeg' ? 'dot live' : 'dot poll';
         updateFpsLabel(next.mode);
       } catch {
@@ -823,9 +841,10 @@ function handlePushedChunk(pkt) {
   if (!pkt || !pkt.seq || !pkt.chunk) return;
   const total = Math.max(1, Number(pkt.total) || 1);
   const idx = Math.max(0, Number(pkt.idx) || 0);
+  const duoInner = Boolean(pkt.duoInner);
   if (total === 1) {
     chunkBuffer = null;
-    scheduleDraw(pkt.chunk, pkt.mime || 'image/jpeg', pkt.mode || 'mjpeg');
+    scheduleDraw(pkt.chunk, pkt.mime || 'image/jpeg', pkt.mode || 'mjpeg', duoInner);
     return;
   }
   if (!chunkBuffer || chunkBuffer.seq !== pkt.seq) {
@@ -835,7 +854,8 @@ function handlePushedChunk(pkt) {
       received: 0,
       parts: new Array(total),
       mime: pkt.mime || 'image/jpeg',
-      mode: pkt.mode || 'mjpeg'
+      mode: pkt.mode || 'mjpeg',
+      duoInner
     };
   }
   if (idx < chunkBuffer.total && chunkBuffer.parts[idx] === undefined) {
@@ -845,7 +865,7 @@ function handlePushedChunk(pkt) {
   if (chunkBuffer.received >= chunkBuffer.total) {
     const done = chunkBuffer;
     chunkBuffer = null;
-    scheduleDraw(done.parts.join(''), done.mime, done.mode);
+    scheduleDraw(done.parts.join(''), done.mime, done.mode, done.duoInner);
   }
 }
 
@@ -870,7 +890,14 @@ async function syncSubscription(active) {
           stopHeartbeat();
           return;
         }
-        void window.orca.plugin.request('preview.subscribe', { active: true }, { timeoutMs: 8000 }).catch(() => undefined);
+        void window.orca.plugin.request('preview.subscribe', { active: true }, { timeoutMs: 8000 })
+          .then((st) => {
+            if (st && !st.active && current && current.active) {
+              // Worker restarted while panel was open — re-attach automatically.
+              void refreshState(true);
+            }
+          })
+          .catch(() => undefined);
       }, 4500);
     }
   } else {
@@ -900,7 +927,14 @@ async function refreshState(forceAttach) {
           stopHeartbeat();
           return;
         }
-        void window.orca.plugin.request('preview.subscribe', { active: true }, { timeoutMs: 8000 }).catch(() => undefined);
+        void window.orca.plugin.request('preview.subscribe', { active: true }, { timeoutMs: 8000 })
+          .then((st) => {
+            if (st && !st.active && current && current.active) {
+              // Worker restarted while panel was open — re-attach automatically.
+              void refreshState(true);
+            }
+          })
+          .catch(() => undefined);
       }, 4500);
     } else {
       stopHeartbeat();
@@ -943,10 +977,13 @@ async function sendInput(payload, retried) {
 function toSensorCoords(vx, vy) {
   let rx = vx;
   let ry = vy;
-  if (appliedRotation === 'landscape_left') {
+  if (appliedRotationDeg === 90) {
     rx = vy;
     ry = 1 - vx;
-  } else if (appliedRotation === 'landscape_right') {
+  } else if (appliedRotationDeg === 180) {
+    rx = 1 - vx;
+    ry = 1 - vy;
+  } else if (appliedRotationDeg === 270) {
     rx = 1 - vy;
     ry = vx;
   }
@@ -1076,7 +1113,7 @@ for (const btn of document.querySelectorAll('[data-action="rotate"]')) {
       orientation = next;
       updateRotateButtons();
       if (lastFrameData) {
-        void drawBase64Frame(lastFrameData.b64, lastFrameData.mime).catch(() => undefined);
+        void drawBase64Frame(lastFrameData.b64, lastFrameData.mime, lastFrameData.duoInner).catch(() => undefined);
       }
     }
   });

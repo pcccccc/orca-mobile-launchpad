@@ -195,6 +195,9 @@ export class JpegScaler {
       )
       this.outBuf = Buffer.alloc(0)
       this.procPreset = this.preset
+      child.stdin.on('error', () => {
+        if (this.proc === child) this.resetProc()
+      })
       child.stdout.on('data', (chunk: Buffer) => {
         this.outBuf = this.outBuf.length ? Buffer.concat([this.outBuf, chunk]) : chunk
         while (this.outBuf.length >= 4) {
@@ -241,6 +244,11 @@ export class JpegScaler {
     const hdr = Buffer.allocUnsafe(4)
     hdr.writeUInt32BE(jpeg.length, 0)
     try {
+      if (!proc.stdin.writable || proc.stdin.destroyed) {
+        this.resetProc()
+        this.onScaled?.(jpeg)
+        return
+      }
       proc.stdin.write(hdr)
       proc.stdin.write(jpeg)
     } catch {
