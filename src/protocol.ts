@@ -1,6 +1,6 @@
 // The panel <-> worker contract, declared once: src/panel.tsx and src/worker.ts both read it.
 import type { AppleOsFamily, Device, LaunchpadState, WorkspaceConfig } from './types'
-import type { PreviewFrameResponse, PreviewPanelState } from './remote/preview-pump'
+import type { PreviewFrameChunk, PreviewFrameResponse, PreviewPanelState } from './remote/preview-pump'
 
 export {}
 
@@ -29,7 +29,12 @@ declare module 'orca' {
     'preview.open': { input: { udid?: string }; output: { attached: boolean; previewUrl?: string; message?: string } }
     /** Current Device Preview panel state (active device, host, mode). */
     'preview.state': { output: PreviewPanelState }
-    /** Fetches the latest live frame (chunked safely for IPC) for the Device Preview panel. */
+    /** Registers or renews a Device Preview panel's push subscription (heartbeat every ~4.5s). */
+    'preview.subscribe': {
+      input: { active: boolean }
+      output: PreviewPanelState
+    }
+    /** Pull fallback for fetching a single live frame chunk. */
     'preview.frame': {
       input: { afterSeq?: number; seq?: number; offset?: number; maxChunk?: number }
       output: PreviewFrameResponse
@@ -63,5 +68,7 @@ declare module 'orca' {
     'state.changed': LaunchpadState
     /** Posted when the active Device Preview session changes. */
     'preview.changed': PreviewPanelState
+    /** Live frame chunk pushed directly from worker to the subscribed Device Preview panel. */
+    'preview.chunk': PreviewFrameChunk
   }
 }

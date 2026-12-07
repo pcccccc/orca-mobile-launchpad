@@ -1,7 +1,8 @@
 // Worker-side live frame pump for the in-window Device Preview sidebar panel.
 // Streams MJPEG frames from a remote Bridge preview session (with automatic PNG snapshot fallback),
-// retains a tiny ring buffer so chunked reads never drop frames mid-transfer, supports adaptive
-// single-shot IPC sizing, and automatically disconnects when the sidebar panel is hidden/idle.
+// pushes frames directly to subscribed panels via `orca.panels.post` (<= 220 KB per chunk,
+// budgeted cleanly inside Orca's 200 posts / 10s limit so `orca.plugin.request` is NEVER exhausted
+// by frame traffic), and disconnects automatically when no panel is visible.
 import { request as httpRequest, type ClientRequest } from 'node:http'
 import type { AppleOsFamily, Platform } from '../types'
 
@@ -44,6 +45,20 @@ export type PreviewFrameResponse = {
   error?: string
 }
 
+export type PreviewFrameChunk = {
+  seq: number
+  idx: number
+  total: number
+  mime: 'image/jpeg' | 'image/png'
+  mode: 'mjpeg' | 'snapshot'
+  chunk: string
+}
+
+export type PreviewStreamPumpOptions = {
+  onChunk?: (panelId: string, chunk: PreviewFrameChunk) => void
+  onState?: (panelId: string, state: PreviewPanelState) => void
+}
+
 type CachedFrame = {
   seq: number
   b64: string
@@ -51,15 +66,30 @@ type CachedFrame = {
   mode: 'mjpeg' | 'snapshot'
 }
 
-const DEFAULT_CHUNK_CHARS = 750_000
+type Subscriber = {
+  expiresAt: number
+  lastPushedSeq: number
+}
+
+// Orca's `panels.post` contract: max 256 KiB per message, 200 messages per 10 seconds.
+const POST_CHUNK_CHARS = 220_000
+const POST_WINDOW_MS = 10_000
+const MAX_POSTS_PER_WINDOW = 175
+const SUBSCRIBER_TTL_MS = 12_000
+const SNAPSHOT_INTERVAL_MS = 400
+
+const DEFAULT_CHUNK_CHARS = 220_000
 const MIN_CHUNK_CHARS = 64_000
 const MAX_CHUNK_CHARS = 2_000_000
 const FRAME_RING_SIZE = 4
-const IDLE_STOP_MS = 5_000
+const IDLE_STOP_MS = 6_000
 const SOI = Buffer.from([0xff, 0xd8])
 const EOI = Buffer.from([0xff, 0xd9])
 
 export class PreviewStreamPump {
+  private readonly onChunk?: (panelId: string, chunk: PreviewFrameChunk) => void
+  private readonly onState?: (panelId: string, state: PreviewPanelState) => void
+
   private target: PreviewTarget | null = null
   private streamReq: ClientRequest | null = null
   private mode: 'mjpeg' | 'snapshot' = 'mjpeg'
@@ -71,7 +101,18 @@ export class PreviewStreamPump {
   private lastError: string | undefined
   private waiters = new Set<() => void>()
   private idleTimer: ReturnType<typeof setTimeout> | undefined
+  private flushTimer: ReturnType<typeof setTimeout> | undefined
+  private snapshotTimer: ReturnType<typeof setTimeout> | undefined
+  private snapshotInFlight = false
   private lastSnapAt = 0
+
+  private subscribers = new Map<string, Subscriber>()
+  private postTimestamps: number[] = []
+
+  constructor(options: PreviewStreamPumpOptions = {}) {
+    this.onChunk = options.onChunk
+    this.onState = options.onState
+  }
 
   setTarget(target: PreviewTarget | null): PreviewPanelState {
     this.stopStream()
@@ -83,6 +124,10 @@ export class PreviewStreamPump {
     this.orientation = 'portrait'
     this.hingeAngle = 180
     this.appearance = 'light'
+    for (const sub of this.subscribers.values()) sub.lastPushedSeq = 0
+    if (target && this.hasLiveSubscribers()) {
+      this.ensureUpstream()
+    }
     return this.state()
   }
 
@@ -104,6 +149,47 @@ export class PreviewStreamPump {
     }
   }
 
+  /** Registers/renews a panel's push subscription so frames arrive via `orca.panels.post` with zero polling requests. */
+  subscribe(panelId: string, active: boolean): PreviewPanelState {
+    const id = panelId || 'default'
+    if (!active) {
+      this.subscribers.delete(id)
+      if (!this.hasLiveSubscribers()) this.stopStream()
+      return this.state()
+    }
+    const existing = this.subscribers.get(id)
+    this.subscribers.set(id, {
+      expiresAt: Date.now() + SUBSCRIBER_TTL_MS,
+      lastPushedSeq: existing?.lastPushedSeq ?? 0
+    })
+    if (this.target) {
+      this.ensureUpstream()
+      this.flushPush()
+    }
+    return this.state()
+  }
+
+  private pruneSubscribers(now = Date.now()): void {
+    for (const [id, sub] of this.subscribers) {
+      if (sub.expiresAt <= now) this.subscribers.delete(id)
+    }
+  }
+
+  private hasLiveSubscribers(): boolean {
+    this.pruneSubscribers()
+    return this.subscribers.size > 0
+  }
+
+  private ensureUpstream(): void {
+    if (!this.target) return
+    this.bumpIdle()
+    if (this.mode === 'mjpeg') {
+      this.startMjpegStream()
+    } else {
+      this.startSnapshotLoop()
+    }
+  }
+
   private pushFrame(b64: string, mime: 'image/jpeg' | 'image/png', mode: 'mjpeg' | 'snapshot'): void {
     this.seq++
     this.frames.set(this.seq, { seq: this.seq, b64, mime, mode })
@@ -113,12 +199,82 @@ export class PreviewStreamPump {
       else break
     }
     this.notifyWaiters()
+    this.flushPush()
+  }
+
+  private flushPush(): void {
+    if (!this.onChunk) return
+    const now = Date.now()
+    this.pruneSubscribers(now)
+    if (this.subscribers.size === 0) {
+      this.stopStream()
+      return
+    }
+    const latest = this.frames.get(this.seq)
+    if (!latest) return
+
+    // Collect subscribers that haven't received this latest frame yet.
+    const recipients: [string, Subscriber][] = []
+    for (const entry of this.subscribers.entries()) {
+      if (entry[1].lastPushedSeq < latest.seq) recipients.push(entry)
+    }
+    if (recipients.length === 0) return
+
+    // Prune post timestamps outside the 10-second sliding window.
+    const cutoff = now - POST_WINDOW_MS
+    while (this.postTimestamps.length > 0 && this.postTimestamps[0]! <= cutoff) {
+      this.postTimestamps.shift()
+    }
+
+    const totalChunks = Math.max(1, Math.ceil(latest.b64.length / POST_CHUNK_CHARS))
+    const needed = totalChunks * recipients.length
+    if (needed > MAX_POSTS_PER_WINDOW) return
+
+    if (this.postTimestamps.length + needed > MAX_POSTS_PER_WINDOW) {
+      // Wait until just enough old posts expire from the 10s window, then send whatever frame is newest.
+      if (!this.flushTimer) {
+        const overflow = this.postTimestamps.length + needed - MAX_POSTS_PER_WINDOW
+        const expireIdx = Math.min(overflow - 1, this.postTimestamps.length - 1)
+        const waitMs = Math.max(30, this.postTimestamps[expireIdx]! + POST_WINDOW_MS + 40 - now)
+        this.flushTimer = setTimeout(() => {
+          this.flushTimer = undefined
+          this.flushPush()
+        }, waitMs)
+        ;(this.flushTimer as { unref?: () => void }).unref?.()
+      }
+      return
+    }
+
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer)
+      this.flushTimer = undefined
+    }
+
+    for (const [panelId, sub] of recipients) {
+      for (let idx = 0; idx < totalChunks; idx++) {
+        const start = idx * POST_CHUNK_CHARS
+        this.onChunk(panelId, {
+          seq: latest.seq,
+          idx,
+          total: totalChunks,
+          mime: latest.mime,
+          mode: latest.mode,
+          chunk: latest.b64.slice(start, start + POST_CHUNK_CHARS)
+        })
+        this.postTimestamps.push(now)
+      }
+      sub.lastPushedSeq = latest.seq
+    }
   }
 
   private bumpIdle(): void {
     if (this.idleTimer) clearTimeout(this.idleTimer)
     this.idleTimer = setTimeout(() => {
-      this.stopStream()
+      if (!this.hasLiveSubscribers()) {
+        this.stopStream()
+      } else {
+        this.bumpIdle()
+      }
     }, IDLE_STOP_MS)
     ;(this.idleTimer as { unref?: () => void }).unref?.()
   }
@@ -127,6 +283,14 @@ export class PreviewStreamPump {
     const list = [...this.waiters]
     this.waiters.clear()
     for (const wake of list) wake()
+  }
+
+  private notifySubscribersState(): void {
+    if (!this.onState) return
+    const st = this.state()
+    for (const panelId of this.subscribers.keys()) {
+      this.onState(panelId, st)
+    }
   }
 
   private startMjpegStream(): void {
@@ -138,6 +302,7 @@ export class PreviewStreamPump {
         this.streamReq = null
         this.mode = 'snapshot'
         this.notifyWaiters()
+        if (this.hasLiveSubscribers()) this.startSnapshotLoop()
         return
       }
       this.mode = 'mjpeg'
@@ -145,7 +310,6 @@ export class PreviewStreamPump {
       let buf: Buffer = Buffer.alloc(0)
       res.on('data', (chunk: Buffer) => {
         buf = buf.length ? Buffer.concat([buf, chunk]) : chunk
-        // Cap runaway buffer to 8 MiB in case markers are missed.
         if (buf.length > 8 * 1024 * 1024) buf = buf.subarray(-2 * 1024 * 1024)
         let latestJpeg: Buffer | null = null
         while (true) {
@@ -169,6 +333,13 @@ export class PreviewStreamPump {
       res.on('end', () => {
         if (this.streamReq === req) this.streamReq = null
         this.notifyWaiters()
+        if (this.hasLiveSubscribers() && this.target) {
+          // Reconnect gently if upstream MJPEG closed while panel is still open.
+          const t = setTimeout(() => {
+            if (this.hasLiveSubscribers() && this.target) this.ensureUpstream()
+          }, 500)
+          ;(t as { unref?: () => void }).unref?.()
+        }
       })
     })
     this.streamReq = req
@@ -177,8 +348,34 @@ export class PreviewStreamPump {
       this.lastError = err.message
       this.mode = 'snapshot'
       this.notifyWaiters()
+      this.notifySubscribersState()
+      if (this.hasLiveSubscribers()) this.startSnapshotLoop()
     })
     req.end()
+  }
+
+  private startSnapshotLoop(): void {
+    if (this.snapshotTimer || !this.target) return
+    const tick = async () => {
+      this.snapshotTimer = undefined
+      if (!this.target || this.mode !== 'snapshot' || !this.hasLiveSubscribers()) return
+      if (!this.snapshotInFlight) {
+        this.snapshotInFlight = true
+        try {
+          await this.fetchSnapshotFrame()
+        } catch (e) {
+          this.lastError = (e as Error).message
+          this.notifySubscribersState()
+        } finally {
+          this.snapshotInFlight = false
+        }
+      }
+      if (this.target && this.mode === 'snapshot' && this.hasLiveSubscribers()) {
+        this.snapshotTimer = setTimeout(() => void tick(), SNAPSHOT_INTERVAL_MS)
+        ;(this.snapshotTimer as { unref?: () => void }).unref?.()
+      }
+    }
+    void tick()
   }
 
   private async fetchSnapshotFrame(): Promise<void> {
@@ -200,6 +397,7 @@ export class PreviewStreamPump {
     this.pushFrame(bytes.toString('base64'), 'image/png', 'snapshot')
   }
 
+  /** Pull fallback kept for direct callers / tests; live panel uses push via `subscribe`. */
   async nextFrame(
     params: { afterSeq?: number; seq?: number; offset?: number; maxChunk?: number } = {}
   ): Promise<PreviewFrameResponse> {
@@ -211,8 +409,6 @@ export class PreviewStreamPump {
       Math.min(MAX_CHUNK_CHARS, Number(params.maxChunk) || DEFAULT_CHUNK_CHARS)
     )
 
-    // Continuation chunk for an already-captured frame (served from ring buffer so incoming
-    // frames never corrupt or cancel an in-flight chunked transfer).
     if (params.seq && params.offset && params.offset > 0) {
       const cached = this.frames.get(params.seq)
       if (!cached) {
@@ -292,6 +488,7 @@ export class PreviewStreamPump {
       if (payload.action === 'unblock') {
         this.stopStream()
         this.mode = this.target.hasMjpeg ? 'mjpeg' : 'snapshot'
+        if (this.hasLiveSubscribers()) this.ensureUpstream()
       }
       if (
         payload.action === 'rotate' &&
@@ -318,6 +515,14 @@ export class PreviewStreamPump {
       clearTimeout(this.idleTimer)
       this.idleTimer = undefined
     }
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer)
+      this.flushTimer = undefined
+    }
+    if (this.snapshotTimer) {
+      clearTimeout(this.snapshotTimer)
+      this.snapshotTimer = undefined
+    }
     if (this.streamReq) {
       const req = this.streamReq
       this.streamReq = null
@@ -328,6 +533,8 @@ export class PreviewStreamPump {
 
   close(): void {
     this.stopStream()
+    this.subscribers.clear()
+    this.postTimestamps = []
     this.target = null
     this.frames.clear()
     this.seq = 0

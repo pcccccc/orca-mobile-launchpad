@@ -183,8 +183,13 @@ test('BridgeServer enforces token on non-loopback and authenticates RPC end-to-e
       })
       assert.equal(badBtn.status, 400)
 
-      // PreviewStreamPump tracks target state, forwards input, and preserves in-flight chunk reads in its ring buffer.
-      const pump = new PreviewStreamPump()
+      // PreviewStreamPump tracks target state, forwards input, and pushes chunked frames to subscribers.
+      const pushed: { panelId: string; seq: number; idx: number; total: number; len: number }[] = []
+      const pump = new PreviewStreamPump({
+        onChunk: (panelId, pkt) => {
+          pushed.push({ panelId, seq: pkt.seq, idx: pkt.idx, total: pkt.total, len: pkt.chunk.length })
+        }
+      })
       const state = pump.setTarget({
         previewUrl: prep.previewUrl,
         hasMjpeg: false,
@@ -221,8 +226,8 @@ test('BridgeServer enforces token on non-loopback and authenticates RPC end-to-e
       const pumpBad = await pump.sendInput({ action: 'button', name: 'bad' })
       assert.equal(pumpBad.ok, false)
 
-      // Ring-buffer test: push two frames and ensure chunk 2 of frame 1 still reads cleanly after frame 2 arrives.
-      const frame1 = 'A'.repeat(150_000)
+      // Push-mode + ring-buffer test: large frame splits cleanly <= 220 KB per chunk for subscribed panels.
+      const frame1 = 'A'.repeat(300_000)
       const frame2 = 'B'.repeat(150_000)
       ;(pump as unknown as { pushFrame: (b64: string, mime: 'image/jpeg', mode: 'mjpeg') => void }).pushFrame(
         frame1,
@@ -234,10 +239,33 @@ test('BridgeServer enforces token on non-loopback and authenticates RPC end-to-e
         'image/jpeg',
         'mjpeg'
       )
+      // Subscribing immediately pushes latest cached frame (seq 2) without any frame polling request.
+      pump.subscribe('panel-preview-1', true)
+      assert.equal(pushed.length, 1)
+      assert.equal(pushed[0]!.panelId, 'panel-preview-1')
+      assert.equal(pushed[0]!.seq, 2)
+      assert.equal(pushed[0]!.total, 1)
+      assert.equal(pushed[0]!.len, 150_000)
+
+      // Pushing a 300 KB frame splits into 2 chunks <= 220 KB each.
+      ;(pump as unknown as { pushFrame: (b64: string, mime: 'image/jpeg', mode: 'mjpeg') => void }).pushFrame(
+        frame1,
+        'image/jpeg',
+        'mjpeg'
+      )
+      assert.equal(pushed.length, 3)
+      assert.equal(pushed[1]!.seq, 3)
+      assert.equal(pushed[1]!.idx, 0)
+      assert.equal(pushed[1]!.total, 2)
+      assert.equal(pushed[1]!.len, 220_000)
+      assert.equal(pushed[2]!.idx, 1)
+      assert.equal(pushed[2]!.len, 80_000)
+      pump.subscribe('panel-preview-1', false)
+
       const chunk2 = await pump.nextFrame({ seq: 1, offset: 80_000, maxChunk: 80_000 })
       assert.equal(chunk2.ok, true)
       assert.equal(chunk2.seq, 1)
-      assert.equal(chunk2.chunk?.length, 70_000)
+      assert.equal(chunk2.chunk?.length, 80_000)
       pump.close()
     } finally {
       if (prevDisableCli === undefined) delete process.env.MOBILE_LAUNCHPAD_DISABLE_ORCA_CLI

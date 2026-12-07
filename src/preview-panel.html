@@ -611,9 +611,10 @@ const btnPop = document.getElementById('btn-pop');
 const toastEl = document.getElementById('toast');
 
 let current = null;
-let running = false;
-let lastSeq = 0;
-let maxChunk = 750000;
+let heartbeatTimer = null;
+let chunkBuffer = null;
+let drawing = false;
+let queuedFrame = null;
 let orientation = 'portrait';
 let appliedRotation = null;
 let hingeAngle = 180;
@@ -770,77 +771,88 @@ async function drawBase64Frame(b64, mime) {
   }
 }
 
-async function fetchFullFrame(afterSeq) {
-  let first;
-  for (let attempt = 0; attempt < 5; attempt++) {
-    try {
-      first = await window.orca.plugin.request('preview.frame', { afterSeq, maxChunk }, { timeoutMs: 8000 });
-      break;
-    } catch (e) {
-      if ((e && e.code === 'too_large') || /too[_ ]large/i.test(String(e && e.message))) {
-        const next = Math.max(64000, Math.floor(maxChunk / 2));
-        if (next === maxChunk) throw e;
-        maxChunk = next;
-        continue;
+function scheduleDraw(b64, mime, mode) {
+  queuedFrame = { b64, mime, mode };
+  if (drawing) return;
+  drawing = true;
+  (async () => {
+    while (queuedFrame) {
+      const next = queuedFrame;
+      queuedFrame = null;
+      try {
+        await drawBase64Frame(next.b64, next.mime);
+        dot.className = next.mode === 'mjpeg' ? 'dot live' : 'dot poll';
+        updateFpsLabel(next.mode);
+      } catch {
+        // Skip corrupt frame cleanly.
       }
-      throw e;
     }
-  }
-  if (!first || !first.ok || !first.seq) return first;
-  let b64 = first.chunk || '';
-  let offset = b64.length;
-  while (first.totalLength && offset < first.totalLength) {
-    const part = await window.orca.plugin.request(
-      'preview.frame',
-      { seq: first.seq, offset, maxChunk },
-      { timeoutMs: 5000 }
-    );
-    if (!part || !part.ok || !part.chunk) return { ok: true, seq: 0 };
-    b64 += part.chunk;
-    offset = b64.length;
-  }
-  return { ok: true, seq: first.seq, mime: first.mime || 'image/jpeg', mode: first.mode, b64 };
+    drawing = false;
+  })();
 }
 
-async function pumpLoop() {
-  if (running) return;
-  running = true;
-  let pendingDraw = Promise.resolve();
-  while (running) {
-    if (document.visibilityState === 'hidden' || !current || !current.active) {
-      await new Promise((r) => setTimeout(r, 300));
-      continue;
-    }
-    try {
-      const frame = await fetchFullFrame(lastSeq);
-      if (frame && frame.ok && frame.b64) {
-        lastSeq = frame.seq;
-        await pendingDraw;
-        pendingDraw = drawBase64Frame(frame.b64, frame.mime)
-          .then(() => {
-            dot.className = frame.mode === 'mjpeg' ? 'dot live' : 'dot poll';
-            updateFpsLabel(frame.mode);
-          })
-          .catch(() => undefined);
-      } else if (frame && frame.error) {
-        await pendingDraw;
-        dot.className = 'dot err';
-        subEl.textContent = frame.error;
-        await new Promise((r) => setTimeout(r, 700));
-      } else {
-        await new Promise((r) => setTimeout(r, 25));
-      }
-    } catch (e) {
-      await pendingDraw;
-      if (e && e.code === 'rate_limited') {
-        await new Promise((r) => setTimeout(r, Math.max(40, Math.min(500, Number(e.retryAfterMs) || 80))));
-        continue;
-      }
-      dot.className = 'dot err';
-      await new Promise((r) => setTimeout(r, 500));
-    }
+function handlePushedChunk(pkt) {
+  if (!pkt || !pkt.seq || !pkt.chunk) return;
+  const total = Math.max(1, Number(pkt.total) || 1);
+  const idx = Math.max(0, Number(pkt.idx) || 0);
+  if (total === 1) {
+    chunkBuffer = null;
+    scheduleDraw(pkt.chunk, pkt.mime || 'image/jpeg', pkt.mode || 'mjpeg');
+    return;
+  }
+  if (!chunkBuffer || chunkBuffer.seq !== pkt.seq) {
+    chunkBuffer = {
+      seq: pkt.seq,
+      total,
+      received: 0,
+      parts: new Array(total),
+      mime: pkt.mime || 'image/jpeg',
+      mode: pkt.mode || 'mjpeg'
+    };
+  }
+  if (idx < chunkBuffer.total && chunkBuffer.parts[idx] === undefined) {
+    chunkBuffer.parts[idx] = pkt.chunk;
+    chunkBuffer.received++;
+  }
+  if (chunkBuffer.received >= chunkBuffer.total) {
+    const done = chunkBuffer;
+    chunkBuffer = null;
+    scheduleDraw(done.parts.join(''), done.mime, done.mode);
   }
 }
+
+function stopHeartbeat() {
+  if (heartbeatTimer) {
+    clearInterval(heartbeatTimer);
+    heartbeatTimer = null;
+  }
+}
+
+async function syncSubscription(active) {
+  const want = Boolean(active && current && current.active && document.visibilityState !== 'hidden');
+  try {
+    await window.orca.plugin.request('preview.subscribe', { active: want }, { timeoutMs: 8000 });
+  } catch {
+    // Heartbeat will retry quietly.
+  }
+  if (want) {
+    if (!heartbeatTimer) {
+      heartbeatTimer = setInterval(() => {
+        if (!current || !current.active || document.visibilityState === 'hidden') {
+          stopHeartbeat();
+          return;
+        }
+        void window.orca.plugin.request('preview.subscribe', { active: true }, { timeoutMs: 8000 }).catch(() => undefined);
+      }, 4500);
+    }
+  } else {
+    stopHeartbeat();
+  }
+}
+
+document.addEventListener('visibilitychange', () => {
+  void syncSubscription(document.visibilityState !== 'hidden');
+});
 
 async function refreshState(forceAttach) {
   try {
@@ -848,17 +860,29 @@ async function refreshState(forceAttach) {
       subEl.textContent = 'Connecting…';
       await window.orca.plugin.request('preview.open', {}, { timeoutMs: 45000 });
     }
-    const s = await window.orca.plugin.request('preview.state', undefined, { timeoutMs: 15000 });
-    lastSeq = 0;
+    const want = document.visibilityState !== 'hidden';
+    const s = await window.orca.plugin.request('preview.subscribe', { active: want }, { timeoutMs: 15000 });
+    chunkBuffer = null;
     frameTimes.length = 0;
     applyState(s);
-    if (s && s.active) void pumpLoop();
+    if (s && s.active && want) {
+      stopHeartbeat();
+      heartbeatTimer = setInterval(() => {
+        if (!current || !current.active || document.visibilityState === 'hidden') {
+          stopHeartbeat();
+          return;
+        }
+        void window.orca.plugin.request('preview.subscribe', { active: true }, { timeoutMs: 8000 }).catch(() => undefined);
+      }, 4500);
+    } else {
+      stopHeartbeat();
+    }
   } catch (e) {
     applyState({ active: false, error: e.message || 'Failed to connect' });
   }
 }
 
-async function sendInput(payload) {
+async function sendInput(payload, retried) {
   try {
     const res = await window.orca.plugin.request('preview.input', payload, { timeoutMs: 15000 });
     if (!res || !res.ok) {
@@ -873,10 +897,16 @@ async function sendInput(payload) {
     if (payload.action === 'unblock') {
       blockedBanner.classList.remove('show');
       toast('Touch unlocked');
-      lastSeq = 0;
+      chunkBuffer = null;
+      void syncSubscription(true);
     }
     return true;
   } catch (e) {
+    if (!retried && e && (e.code === 'rate_limited' || /too many/i.test(String(e.message)))) {
+      const waitMs = Math.max(120, Math.min(1200, Number(e.retryAfterMs) || 250));
+      await new Promise((r) => setTimeout(r, waitMs));
+      return sendInput(payload, true);
+    }
     toast(e.message || 'Input error');
     return false;
   }
@@ -1135,11 +1165,13 @@ btnPop.addEventListener('click', () => {
   }
 });
 
+window.orca.plugin.on('preview.chunk', handlePushedChunk);
+
 window.orca.plugin.on('preview.changed', (s) => {
-  lastSeq = 0;
+  chunkBuffer = null;
   frameTimes.length = 0;
   applyState(s);
-  if (s && s.active) void pumpLoop();
+  void syncSubscription(Boolean(s && s.active));
 });
 
 window.orca.on('theme', ({ colorScheme }) => {

@@ -238,7 +238,14 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
 
   const remoteManager = new RemoteManager(readRemoteSettings)
-  const previewPump = new PreviewStreamPump()
+  const previewPump = new PreviewStreamPump({
+    onChunk: (panelId, chunk) => {
+      orca.panels.post('preview.chunk', toJson(chunk), { panel: panelId })
+    },
+    onState: (panelId, state) => {
+      orca.panels.post('preview.changed', toJson(state), { panel: panelId })
+    }
+  })
 
   if (hasSettings()) {
     const sub = orca.settings.onDidChange(({ key }) => {
@@ -1338,6 +1345,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   orca.panels.handle('preview.open', async (input) => openPreview(input?.udid))
   orca.panels.handle('preview.state', () => toJson(previewPump.state()))
+  orca.panels.handle('preview.subscribe', (input, ctx) => toJson(previewPump.subscribe(ctx.panel.id, Boolean(input?.active))))
   orca.panels.handle('preview.frame', async (input) => toJson(await previewPump.nextFrame(input ?? {})))
   orca.panels.handle('preview.input', async (input) => toJson(await previewPump.sendInput(input ?? {})))
 
