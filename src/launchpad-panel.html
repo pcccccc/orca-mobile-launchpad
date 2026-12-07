@@ -81,10 +81,11 @@
   body {
     padding: 16px;
     overflow-y: auto;
+    overflow-x: hidden;
   }
 
-  .stack { display: flex; flex-direction: column; gap: 20px; }
-  .section { display: flex; flex-direction: column; gap: 10px; }
+  .stack { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
+  .section { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 
   /* Section eyebrow — restrained uppercase tracking */
   .eyebrow-row {
@@ -108,6 +109,7 @@
     padding: 20px;
     box-shadow: inset 0 0 0 0.5px var(--line);
     display: flex; flex-direction: column;
+    min-width: 0; max-width: 100%;
   }
   .card.is-danger {
     box-shadow: inset 0 0 0 0.5px var(--danger-line);
@@ -331,6 +333,7 @@
   /* Live Build Output Console — flat sunken inset, 10px radius, 0.5px hairline */
   .live-log {
     margin-top: 12px;
+    width: 100%; min-width: 0; max-width: 100%;
     border-radius: 10px;
     background: rgba(0, 0, 0, 0.24);
     box-shadow: inset 0 0 0 0.5px var(--line);
@@ -339,7 +342,7 @@
   html.light .live-log { background: rgba(0, 0, 0, 0.036); }
   .live-log-head {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
-    height: 30px; padding: 0 8px 0 11px;
+    height: 30px; padding: 0 8px 0 11px; min-width: 0;
   }
   .live-log.open .live-log-head {
     box-shadow: inset 0 -0.5px 0 var(--divider);
@@ -358,7 +361,7 @@
     display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0;
   }
   .live-log-mini {
-    height: 22px; padding: 0 7px; border-radius: 6px;
+    height: 22px; padding: 0 6px; border-radius: 6px;
     font-size: 11px; font-weight: 500; color: var(--ink-2); gap: 4px;
   }
   .live-log-mini:hover { background: var(--surface-hover); color: var(--ink); }
@@ -367,10 +370,11 @@
   .live-log.open .live-log-chev { transform: rotate(180deg); }
   .live-log-body {
     display: none;
+    width: 100%; min-width: 0; max-width: 100%;
     margin: 0; padding: 9px 11px;
-    max-height: 196px; overflow-y: auto; overflow-x: auto;
+    max-height: 196px; overflow-y: auto; overflow-x: hidden;
     font: 11px/1.55 var(--mono); color: var(--ink-2);
-    white-space: pre-wrap; word-break: break-word;
+    white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word;
     user-select: text; -webkit-user-select: text;
     scrollbar-width: thin;
   }
@@ -476,10 +480,12 @@
   .notice.danger .notice-title { color: var(--danger); }
   .code-block {
     margin: 0; padding: 10px 12px; border-radius: 8px;
+    width: 100%; min-width: 0; max-width: 100%;
     background: rgba(0, 0, 0, 0.24);
     box-shadow: inset 0 0 0 0.5px var(--line);
     font: 11px/1.55 var(--mono); color: var(--ink-2);
-    overflow-x: auto; max-height: 180px; white-space: pre-wrap; word-break: break-word;
+    overflow-x: hidden; overflow-y: auto; max-height: 180px;
+    white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word;
     user-select: text; -webkit-user-select: text;
   }
   html.light .code-block { background: rgba(0, 0, 0, 0.04); }
@@ -949,13 +955,7 @@ function renderLaunchCard(s) {
           </div>
           <div class="progress-track"><div class="progress-fill" data-prog-bar="main" style="width:${prog}%"></div></div>
         </div>
-        ${renderLiveLogBox(
-          wsKey(s.workspace),
-          run.liveLog,
-          s.canNavigate && run.terminalId
-            ? `<button type="button" class="live-log-mini" data-act="open-terminal" title="Open in Terminal">${ICO.terminal}<span>Terminal</span></button>`
-            : ''
-        )}
+        ${renderLiveLogBox(wsKey(s.workspace), run.liveLog, '')}
       ` : ''}
 
       <div class="kv-list">
