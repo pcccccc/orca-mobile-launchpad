@@ -227,3 +227,91 @@ test('the destination chip folds the picker; picking a device folds it too', asy
   assert.deepEqual(view.errors, [])
   await view.unmount()
 })
+
+test('remote Mac shows host badge, tvOS description, and live Preview button', async () => {
+  const previews: unknown[] = []
+  const remoteState: LaunchpadState = {
+    workspace: {
+      id: 'r-1',
+      name: 'ribbonworm',
+      branch: 'feat/duo',
+      path: '/Users/pc/orca/workspaces/AngelLive/ribbonworm',
+      environment: { id: 'env-mac', name: '10.55.0.2', host: '10.55.0.2' }
+    },
+    projects: [{ platform: 'ios', kind: 'workspace', path: '/Users/pc/orca/workspaces/AngelLive/ribbonworm/AngelLive.xcworkspace', label: 'AngelLive.xcworkspace' }],
+    config: {
+      project: '/Users/pc/orca/workspaces/AngelLive/ribbonworm/AngelLive.xcworkspace',
+      scheme: 'AngelLiveTV',
+      configuration: 'Debug',
+      destination: { platform: 'ios', kind: 'simulator', udid: 'ATV-1', name: 'Apple TV 4K', osFamily: 'tvos' }
+    },
+    run: { phase: 'running', scheme: 'AngelLiveTV', destinationName: 'Apple TV 4K', destinationUdid: 'ATV-1', destinationKind: 'simulator', destinationOsFamily: 'tvos' },
+    otherRuns: [],
+    canNavigate: true,
+    transport: 'bridge'
+  }
+  const remoteDevices: Device[] = [
+    { platform: 'ios', kind: 'simulator', udid: 'DUO-1', name: 'iPhone Duo', state: 'booted', os: '27.2' },
+    { platform: 'ios', kind: 'simulator', udid: 'ATV-1', name: 'Apple TV 4K', state: 'shutdown', os: '27.2', osFamily: 'tvos' }
+  ]
+  const view = await mount(panel, {
+    host: mockHost({
+      requests: {
+        'state.get': () => remoteState,
+        'schemes.list': () => ({ schemes: ['AngelLive', 'AngelLiveTV'], appSchemes: ['AngelLive', 'AngelLiveTV'] }),
+        'devices.list': () => ({ devices: remoteDevices }),
+        'preview.open': (input) => {
+          previews.push(input)
+          return { attached: true }
+        }
+      }
+    })
+  })
+  const drawn = JSON.stringify(view.tree())
+  assert.ok(drawn.includes('☁ 10.55.0.2 · Bridge'))
+  assert.ok(drawn.includes('tvOS 27.2'))
+  assert.ok(view.find({ type: 'IconButton', label: 'Preview' }))
+  await view.press({ type: 'IconButton', label: 'Preview' })
+  assert.deepEqual(previews, [{ udid: 'ATV-1' }])
+  assert.deepEqual(view.errors, [])
+  await view.unmount()
+})
+
+test('remote setup callout saves Bridge token via remote.configure', async () => {
+  const configured: unknown[] = []
+  const broken: LaunchpadState = {
+    workspace: {
+      id: 'r-1',
+      name: 'ribbonworm',
+      branch: 'main',
+      path: '/remote/app',
+      environment: { id: 'env-mac', name: '10.55.0.2', host: '10.55.0.2' }
+    },
+    projects: [],
+    config: { configuration: 'Debug' },
+    run: { phase: 'idle' },
+    otherRuns: [],
+    canNavigate: true,
+    remoteError: 'Remote bridge rejected token'
+  }
+  const view = await mount(panel, {
+    host: mockHost({
+      requests: {
+        'state.get': () => broken,
+        'devices.list': () => ({
+          devices: [{ platform: 'ios', kind: 'simulator', udid: 'DUO-1', name: 'iPhone Duo', state: 'booted', os: '27.2' }]
+        }),
+        'remote.configure': (input) => {
+          configured.push(input)
+          return { ...broken, remoteError: undefined, transport: 'bridge', projects: [{ platform: 'ios', kind: 'project', path: '/remote/app/App.xcodeproj', label: 'App.xcodeproj' }] }
+        }
+      }
+    })
+  })
+  assert.match(view.summary().join('\n'), /Connect to remote host 10\.55\.0\.2/)
+  await view.type({ type: 'Input', label: 'Bridge Token' }, 'my-secret-token')
+  await view.press({ type: 'Button', text: 'Connect' })
+  assert.deepEqual(configured, [{ envId: 'env-mac', bridgeToken: 'my-secret-token' }])
+  assert.deepEqual(view.errors, [])
+  await view.unmount()
+})

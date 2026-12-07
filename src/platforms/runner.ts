@@ -1,7 +1,7 @@
 // What every platform's run shares: the work folder, starting a runner script apart from any
 // terminal, following its output, and stopping it.
 import { spawn } from 'node:child_process'
-import { closeSync, openSync } from 'node:fs'
+import { closeSync, existsSync, openSync } from 'node:fs'
 import { chmod, mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -34,7 +34,8 @@ export function spawnRunner(script: string, args: string[], cwd: string, outFile
     // Tests swap the runner for a stand-in (MOBILE_LAUNCHPAD_RUNNER) instead of running xcodebuild.
     const runner = process.env.MOBILE_LAUNCHPAD_RUNNER || script
     // A login shell gives the runner the person's PATH (orca, xcbeautify) as a terminal would.
-    const child = spawn('/bin/zsh', ['-lc', 'exec /bin/bash "$@"', 'mobile-launchpad', runner, ...args], {
+    const loginShell = existsSync('/bin/zsh') ? '/bin/zsh' : '/bin/bash'
+    const child = spawn(loginShell, ['-lc', 'exec /bin/bash "$@"', 'mobile-launchpad', runner, ...args], {
       cwd,
       detached: true,
       stdio: ['ignore', out, out],

@@ -1,0 +1,313 @@
+// Talks to the Orca CLI for capabilities the plugin host API does not expose directly:
+// paired remote environments (`--environment`), remote worktree resolution, remote terminals,
+// and Orca's native Mobile Emulator pane (`orca emulator attach` / `devices`).
+import { existsSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
+import { exec } from './exec'
+import type { AppleOsFamily, Device, RemoteEnvironment, WorkspaceInfo } from './types'
+
+type OrcaJsonEnvelope<T> = {
+  ok?: boolean
+  result?: T
+  error?: { code?: string; message?: string }
+}
+
+type RawEnvironment = {
+  id: string
+  name: string
+  endpoints?: { endpoint?: string; id?: string }[]
+  preferredEndpointId?: string | null
+}
+
+type RawWorktree = {
+  id: string
+  displayName?: string
+  name?: string
+  branch?: string | null
+  path: string
+  isArchived?: boolean
+}
+
+type RawEmulatorDevice = {
+  backend?: string
+  id: string
+  name: string
+  state?: string
+  detail?: string
+  isAvailable?: boolean
+}
+
+type EnvFixture = {
+  environments?: RemoteEnvironment[]
+  worktrees?: Record<string, { id: string; name: string; branch: string; path: string }[]>
+  emulatorDevices?: Record<string, Device[]>
+}
+
+const CACHE_TTL_MS = 15_000
+
+let envCache: { at: number; items: RemoteEnvironment[] } | null = null
+const worktreeCache = new Map<string, { at: number; items: WorkspaceInfo[] }>()
+
+export function clearOrcaCliCache(): void {
+  envCache = null
+  worktreeCache.clear()
+}
+
+/** Resolves the `orca` executable even when the worker runs with a minimal PATH. */
+export function resolveOrcaBinary(): string {
+  if (process.env.ORCA_CLI_COMMAND) return process.env.ORCA_CLI_COMMAND
+  for (const candidate of [
+    '/Applications/Orca.app/Contents/Resources/bin/orca',
+    '/usr/local/bin/orca',
+    '/opt/homebrew/bin/orca'
+  ]) {
+    if (existsSync(candidate)) return candidate
+  }
+  return 'orca'
+}
+
+/** Extracts the hostname/IP from an Orca environment's endpoint list (e.g. `ws://10.55.0.2:6768`). */
+export function parseEnvironmentHost(
+  endpoints?: readonly { endpoint?: string; id?: string }[],
+  preferredEndpointId?: string | null
+): string | undefined {
+  if (!endpoints?.length) return undefined
+  const ordered = preferredEndpointId
+    ? [...endpoints].sort((a, b) => Number(b.id === preferredEndpointId) - Number(a.id === preferredEndpointId))
+    : endpoints
+  for (const entry of ordered) {
+    if (!entry.endpoint) continue
+    try {
+      const url = new URL(entry.endpoint)
+      if (url.hostname) return url.hostname
+    } catch {
+      // Ignore malformed endpoint strings.
+    }
+  }
+  return undefined
+}
+
+async function runOrcaJson<T>(args: string[], timeoutMs = 15_000): Promise<T> {
+  const { stdout } = await exec(resolveOrcaBinary(), [...args, '--json'], { timeoutMs })
+  const start = stdout.indexOf('{')
+  if (start < 0) throw new Error(`Unexpected orca output for "${args.slice(0, 2).join(' ')}"`)
+  const parsed = JSON.parse(stdout.slice(start)) as OrcaJsonEnvelope<T>
+  if (parsed.ok === false) {
+    throw new Error(parsed.error?.message || `orca ${args.slice(0, 2).join(' ')} failed`)
+  }
+  return parsed.result as T
+}
+
+async function readFixture(): Promise<EnvFixture | null> {
+  const path = process.env.MOBILE_LAUNCHPAD_ENVIRONMENTS
+  if (!path) return null
+  return JSON.parse(await readFile(path, 'utf8')) as EnvFixture
+}
+
+/** Lists saved paired remote Orca environments (e.g. `10.55.0.2`). */
+export async function listEnvironments(force = false): Promise<RemoteEnvironment[]> {
+  const fixture = await readFixture()
+  if (fixture) return fixture.environments ?? []
+  if (process.env.MOBILE_LAUNCHPAD_DISABLE_ORCA_CLI === '1') return []
+  if (!force && envCache && Date.now() - envCache.at < CACHE_TTL_MS) return envCache.items
+  const res = await runOrcaJson<{ environments?: RawEnvironment[] }>(['environment', 'list'])
+  const items: RemoteEnvironment[] = (res?.environments ?? []).map((e) => {
+    const host = parseEnvironmentHost(e.endpoints, e.preferredEndpointId) ?? (/^[\w.-]+$/.test(e.name) ? e.name : undefined)
+    return host ? { id: e.id, name: e.name, host } : { id: e.id, name: e.name }
+  })
+  envCache = { at: Date.now(), items }
+  return items
+}
+
+function stripBranchPrefix(branch?: string | null): string {
+  return (branch ?? '').replace(/^refs\/heads\//, '')
+}
+
+/** Lists non-archived worktrees belonging to a paired remote Orca environment. */
+export async function listEnvironmentWorktrees(env: RemoteEnvironment, force = false): Promise<WorkspaceInfo[]> {
+  const fixture = await readFixture()
+  if (fixture) {
+    const rows = fixture.worktrees?.[env.id] ?? fixture.worktrees?.[env.name] ?? []
+    return rows.map((w) => ({ ...w, environment: env }))
+  }
+  if (process.env.MOBILE_LAUNCHPAD_DISABLE_ORCA_CLI === '1') return []
+  const cached = worktreeCache.get(env.id)
+  if (!force && cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.items
+  const res = await runOrcaJson<{ worktrees?: RawWorktree[] }>(['worktree', 'list', '--environment', env.id], 20_000)
+  const items: WorkspaceInfo[] = (res?.worktrees ?? [])
+    .filter((w) => !w.isArchived)
+    .map((w) => ({
+      id: w.id,
+      name: w.displayName || w.name || w.path.split('/').pop() || w.id,
+      branch: stripBranchPrefix(w.branch),
+      path: w.path,
+      environment: env
+    }))
+  worktreeCache.set(env.id, { at: Date.now(), items })
+  return items
+}
+
+function matchesWorkspaceId(candidateId: string, wantedId: string): boolean {
+  const cleanWanted = wantedId.replace(/^id:/, '')
+  return (
+    candidateId === cleanWanted ||
+    cleanWanted.endsWith(candidateId) ||
+    candidateId.endsWith(cleanWanted)
+  )
+}
+
+/** Resolves a focused workspaceId that was not found in the local `workspace.list` by searching
+ *  paired remote Orca environments. */
+export async function findRemoteWorkspace(
+  workspaceId: string,
+  displayName?: string,
+  branch?: string
+): Promise<WorkspaceInfo | null> {
+  const search = async (force: boolean): Promise<WorkspaceInfo | null> => {
+    const envs = await listEnvironments(force).catch(() => [] as RemoteEnvironment[])
+    for (const env of envs) {
+      const worktrees = await listEnvironmentWorktrees(env, force).catch(() => [] as WorkspaceInfo[])
+      const hit = worktrees.find((w) => matchesWorkspaceId(w.id, workspaceId))
+      if (hit) {
+        return {
+          ...hit,
+          name: displayName || hit.name,
+          branch: branch || hit.branch
+        }
+      }
+    }
+    return null
+  }
+  return (await search(false)) ?? (await search(true))
+}
+
+/** Creates a terminal tab in a paired remote environment's worktree. */
+export async function createRemoteTerminal(
+  envId: string,
+  workspaceId: string,
+  title: string,
+  command: string
+): Promise<{ terminalId: string }> {
+  const res = await runOrcaJson<{ terminalId?: string; handle?: string; id?: string; terminal?: { handle?: string; id?: string } }>([
+    'terminal',
+    'create',
+    '--environment',
+    envId,
+    '--worktree',
+    `id:${workspaceId}`,
+    '--title',
+    title,
+    '--command',
+    command
+  ])
+  const terminalId = res?.terminalId ?? res?.handle ?? res?.id ?? res?.terminal?.handle ?? res?.terminal?.id
+  if (!terminalId) throw new Error('Remote terminal.create did not return a terminal handle')
+  return { terminalId }
+}
+
+/** Lists terminal handles in a paired remote environment's worktree. */
+export async function listRemoteTerminals(envId: string, workspaceId: string): Promise<string[]> {
+  const res = await runOrcaJson<{ terminals?: { id?: string; handle?: string; terminalId?: string }[] }>([
+    'terminal',
+    'list',
+    '--environment',
+    envId,
+    '--worktree',
+    `id:${workspaceId}`
+  ])
+  return (res?.terminals ?? [])
+    .map((t) => t.id ?? t.handle ?? t.terminalId)
+    .filter((id): id is string => Boolean(id))
+}
+
+/** Focuses a terminal tab on a paired remote environment (and asks local desktop to show it). */
+export async function focusRemoteTerminal(envId: string, terminalId: string): Promise<boolean> {
+  const res = await runOrcaJson<{ navigated?: boolean; focused?: boolean }>([
+    'terminal',
+    'switch',
+    '--environment',
+    envId,
+    '--terminal',
+    terminalId
+  ])
+  return Boolean(res?.navigated ?? res?.focused ?? true)
+}
+
+/** Closes a terminal tab on a paired remote environment. */
+export async function closeRemoteTerminal(envId: string, terminalId: string): Promise<void> {
+  await runOrcaJson(['terminal', 'close', '--environment', envId, '--terminal', terminalId, '--tab'])
+}
+
+/** Activates a remote worktree on its host. */
+export async function activateRemoteWorkspace(envId: string, workspaceId: string): Promise<void> {
+  await runOrcaJson(['worktree', 'activate', '--environment', envId, '--worktree', `id:${workspaceId}`])
+}
+
+/** Attaches a simulator, emulator or Android phone to Orca's live Emulator pane (local or remote). */
+export async function attachEmulator(options: {
+  device: string
+  workspaceId: string
+  envId?: string
+  focus?: boolean
+}): Promise<{ attached: boolean; message?: string }> {
+  if (process.env.MOBILE_LAUNCHPAD_DISABLE_ORCA_CLI === '1') {
+    return { attached: true, message: 'Skipped in test mode' }
+  }
+  const args = ['emulator', 'attach', options.device, '--worktree', `id:${options.workspaceId}`]
+  if (options.envId) args.push('--environment', options.envId)
+  if (options.focus !== false) args.push('--focus')
+  try {
+    await runOrcaJson(args, 45_000)
+    return { attached: true }
+  } catch (e) {
+    return { attached: false, message: (e as Error).message }
+  }
+}
+
+/** Parses `orca emulator devices --json` into Mobile Launchpad `Device[]` (used as a zero-config
+ *  fallback when neither Bridge nor SSH is reachable on a paired remote host). */
+export function parseOrcaEmulatorDevices(raw: readonly RawEmulatorDevice[]): Device[] {
+  const out: Device[] = []
+  for (const d of raw) {
+    if (d.isAvailable === false) continue
+    if (d.backend === 'ios') {
+      const match = /SimRuntime\.(iOS|tvOS)-(\d+)-(\d+)(?:-(\d+))?(?:-[A-Za-z][A-Za-z0-9-]*)?/.exec(d.detail ?? '')
+      if (!match) continue
+      const osFamily: AppleOsFamily = match[1] === 'tvOS' ? 'tvos' : 'ios'
+      const os = [match[2], match[3], match[4]].filter(Boolean).join('.')
+      out.push({
+        platform: 'ios',
+        kind: 'simulator',
+        udid: d.id,
+        name: d.name,
+        state: d.state === 'booted' ? 'booted' : 'shutdown',
+        os,
+        ...(osFamily === 'tvos' ? { osFamily } : {}),
+        runtimeId: d.detail
+      })
+    } else if (d.backend === 'android') {
+      const booted = d.state === 'booted' || d.state === 'connected' || d.state === 'device'
+      const isEmulator = d.id.startsWith('emulator-') || /avd|emulator/i.test(d.detail ?? '') || d.state === 'shutdown'
+      out.push({
+        platform: 'android',
+        kind: isEmulator ? 'simulator' : 'device',
+        udid: d.id,
+        name: d.name,
+        state: isEmulator ? (booted ? 'booted' : 'shutdown') : booted ? 'connected' : 'unavailable',
+        os: d.detail ?? ''
+      })
+    }
+  }
+  return out
+}
+
+/** Lists devices via `orca emulator devices [--environment <envId>] --json`. */
+export async function listOrcaEmulatorDevices(envId?: string): Promise<Device[]> {
+  const fixture = await readFixture()
+  if (fixture) return fixture.emulatorDevices?.[envId ?? 'local'] ?? []
+  if (process.env.MOBILE_LAUNCHPAD_DISABLE_ORCA_CLI === '1') return []
+  const args = ['emulator', 'devices']
+  if (envId) args.push('--environment', envId)
+  const raw = await runOrcaJson<RawEmulatorDevice[]>(args, 15_000)
+  return parseOrcaEmulatorDevices(Array.isArray(raw) ? raw : [])
+}

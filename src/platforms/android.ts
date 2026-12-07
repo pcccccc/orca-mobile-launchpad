@@ -76,14 +76,26 @@ export async function listVariants(project: string, module: string): Promise<str
 
 /** The Android SDK: ANDROID_HOME, ANDROID_SDK_ROOT, or Android Studio's default folder. */
 export function sdkDir(): string {
-  return process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT || join(homedir(), 'Library/Android/sdk')
+  if (process.env.ANDROID_HOME) return process.env.ANDROID_HOME
+  if (process.env.ANDROID_SDK_ROOT) return process.env.ANDROID_SDK_ROOT
+  const mac = join(homedir(), 'Library/Android/sdk')
+  if (existsSync(mac)) return mac
+  const linux = join(homedir(), 'Android/Sdk')
+  if (existsSync(linux)) return linux
+  return process.platform === 'darwin' ? mac : linux
 }
 
 /** A JDK for Gradle when JAVA_HOME is unset: the one Android Studio ships. */
 export function javaHome(): string {
   if (process.env.JAVA_HOME) return process.env.JAVA_HOME
-  const studio = '/Applications/Android Studio.app/Contents/jbr/Contents/Home'
-  return existsSync(studio) ? studio : ''
+  for (const candidate of [
+    '/Applications/Android Studio.app/Contents/jbr/Contents/Home',
+    '/opt/android-studio/jbr',
+    join(homedir(), 'android-studio/jbr')
+  ]) {
+    if (existsSync(candidate)) return candidate
+  }
+  return ''
 }
 
 const adbPath = () => join(sdkDir(), 'platform-tools/adb')
@@ -143,6 +155,7 @@ export type AndroidRunRequest = {
   statusFile: string
   logFile: string
   openEmulatorPane: boolean
+  worktreeId?: string
 }
 
 export async function startAndroidRun(request: AndroidRunRequest, outFile: string): Promise<number> {
@@ -157,7 +170,8 @@ export async function startAndroidRun(request: AndroidRunRequest, outFile: strin
     request.openEmulatorPane ? '1' : '0',
     request.logFile,
     sdkDir(),
-    javaHome()
+    javaHome(),
+    request.worktreeId ?? ''
   ]
   return spawnRunner(script, args, request.projectPath, outFile)
 }
@@ -175,16 +189,31 @@ set -o pipefail
 STATUS="$1"; KIND="$2"; TARGET="$3"; PROJECT="$4"; MODULE="$5"; VARIANT="$6"; OPEN_PANE="$7"; LOG="$8"; SDK="$9"
 shift 9
 JDK="$1"
+WORKTREE_ID="$2"
 : > "$LOG"
 export ANDROID_HOME="$SDK"
-STUDIO_JDK="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
-if [ -z "$JAVA_HOME" ] && [ -z "$JDK" ] && [ -d "$STUDIO_JDK" ]; then JDK="$STUDIO_JDK"; fi
+for STUDIO_JDK in "/Applications/Android Studio.app/Contents/jbr/Contents/Home" "/opt/android-studio/jbr" "$HOME/android-studio/jbr"; do
+  if [ -z "$JAVA_HOME" ] && [ -z "$JDK" ] && [ -d "$STUDIO_JDK" ]; then JDK="$STUDIO_JDK"; fi
+done
 if [ -z "$JAVA_HOME" ] && [ -n "$JDK" ]; then export JAVA_HOME="$JDK"; fi
-if [ -z "$JAVA_HOME" ] && ! /usr/libexec/java_home > /dev/null 2>&1; then
+if [ -z "$JAVA_HOME" ] && ! /usr/libexec/java_home > /dev/null 2>&1 && ! command -v java > /dev/null 2>&1; then
   printf '✗ No Java found: install Android Studio, or set JAVA_HOME\n' >> "$LOG"; printf 'failed:No Java found (install Android Studio, or set JAVA_HOME)\n' > "$STATUS"; exit 1
 fi
 ADB="$SDK/platform-tools/adb"
+if [ ! -x "$ADB" ] && command -v adb > /dev/null 2>&1; then ADB="$(command -v adb)"; fi
+ORCA_BIN="$(command -v orca 2>/dev/null || true)"
+if [ -z "$ORCA_BIN" ] && [ -x "/Applications/Orca.app/Contents/Resources/bin/orca" ]; then ORCA_BIN="/Applications/Orca.app/Contents/Resources/bin/orca"; fi
 PKG=""
+
+attach_pane() {
+  if [ "$OPEN_PANE" = "1" ] && [ -n "$ORCA_BIN" ]; then
+    if [ -n "$WORKTREE_ID" ]; then
+      "$ORCA_BIN" emulator attach "$1" --worktree "id:$WORKTREE_ID" --focus > /dev/null 2>&1 || true
+    else
+      "$ORCA_BIN" emulator attach "$1" > /dev/null 2>&1 || true
+    fi
+  fi
+}
 
 status() { printf '%s\n' "$*" > "$STATUS"; }
 step() { printf '\n\033[1;36m▸ %s\033[0m\n' "$*"; printf '▸ %s\n' "$*" >> "$LOG"; }
@@ -209,7 +238,7 @@ if [ "$KIND" = "simulator" ]; then
   if [ -z "$SERIAL" ]; then
     step "Starting emulator $TARGET"
     # Orca's emulator pane starts it when it can; otherwise start it ourselves.
-    if [ "$OPEN_PANE" = "1" ] && command -v orca > /dev/null 2>&1; then orca emulator attach "$TARGET" > /dev/null 2>&1; fi
+    attach_pane "$TARGET"
     for i in $(seq 1 20); do SERIAL="$(emulator_serial)"; [ -n "$SERIAL" ] && break; sleep 1; done
     if [ -z "$SERIAL" ]; then
       nohup "$SDK/emulator/emulator" -avd "$TARGET" > /dev/null 2>&1 &
@@ -223,7 +252,7 @@ if [ "$KIND" = "simulator" ]; then
     sleep 1
   done
   [ "$("$ADB" -s "$SERIAL" shell getprop sys.boot_completed 2> /dev/null | tr -d '\r')" = "1" ] || fail "$TARGET did not finish booting"
-  if [ "$OPEN_PANE" = "1" ] && command -v orca > /dev/null 2>&1; then orca emulator attach "$SERIAL" > /dev/null 2>&1; fi
+  attach_pane "$SERIAL"
 else
   SERIAL="$TARGET"
   STATE="$("$ADB" -s "$SERIAL" get-state 2>&1 | tr -d '\r')"
@@ -232,6 +261,7 @@ else
     *unauthorized*) fail "Allow USB debugging on the phone (it shows a prompt), then run again" ;;
     *) fail "The phone is not connected ($STATE)" ;;
   esac
+  attach_pane "$SERIAL"
 fi
 export ANDROID_SERIAL="$SERIAL"
 

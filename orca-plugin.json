@@ -3,7 +3,7 @@
   "id": "mobile-launchpad",
   "name": "Mobile Launchpad",
   "version": "0.8.1",
-  "description": "Build & Run the active worktree's iOS or Android app on a simulator, emulator or phone (cable or Wi-Fi), from Orca's status bar.",
+  "description": "Build & Run the active worktree's iOS, tvOS or Android app on a local or remote Orca host, with live emulator preview, from Orca's status bar.",
   "license": "MIT",
   "engines": {
     "orca": ">=1.4.259"
@@ -31,6 +31,19 @@
         "id": "launchpad.stop",
         "title": "Mobile Launchpad: Stop",
         "when": "workspace"
+      },
+      {
+        "id": "launchpad.preview",
+        "title": "Mobile Launchpad: Open Emulator Preview",
+        "when": "workspace"
+      },
+      {
+        "id": "launchpad.bridge.enable",
+        "title": "Mobile Launchpad: Enable Remote Bridge Server"
+      },
+      {
+        "id": "launchpad.bridge.status",
+        "title": "Mobile Launchpad: Remote Bridge Status"
       }
     ],
     "keybindings": [
@@ -53,6 +66,71 @@
       {
         "on": "workspace.changed"
       }
+    ],
+    "settings": [
+      {
+        "key": "bridge.server.enabled",
+        "type": "boolean",
+        "title": "Enable Remote Bridge Server",
+        "description": "Allow other paired Orca desktops to discover projects/devices and run builds on this machine over HTTP JSON-RPC.",
+        "default": false
+      },
+      {
+        "key": "bridge.server.bind",
+        "type": "string",
+        "title": "Bridge Server Bind Address",
+        "description": "Address the Remote Bridge Server listens on (e.g. 0.0.0.0 for LAN/Tailscale or 127.0.0.1 for local only).",
+        "default": "0.0.0.0"
+      },
+      {
+        "key": "bridge.server.port",
+        "type": "number",
+        "title": "Bridge Server Port",
+        "description": "TCP port for the Remote Bridge Server.",
+        "default": 47821
+      },
+      {
+        "key": "bridge.server.token",
+        "type": "string",
+        "title": "Bridge Server Token",
+        "description": "Bearer token clients must send to use this machine's Remote Bridge Server (required unless bound to localhost).",
+        "default": ""
+      },
+      {
+        "key": "remote.bridgePort",
+        "type": "number",
+        "title": "Remote Bridge Port",
+        "description": "Default TCP port used when connecting to paired remote Orca hosts running Mobile Launchpad.",
+        "default": 47821
+      },
+      {
+        "key": "remote.bridgeToken",
+        "type": "string",
+        "title": "Remote Bridge Token",
+        "description": "Default bearer token for paired remote Orca hosts running Mobile Launchpad's Bridge Server.",
+        "default": ""
+      },
+      {
+        "key": "remote.sshFallback",
+        "type": "boolean",
+        "title": "Fall Back to SSH",
+        "description": "When a paired remote host's Bridge Server is unreachable, try passwordless SSH (ControlMaster) automatically.",
+        "default": true
+      },
+      {
+        "key": "remote.sshUser",
+        "type": "string",
+        "title": "Remote SSH Username",
+        "description": "Optional default SSH username for paired remote Orca hosts when SSH fallback is used.",
+        "default": ""
+      },
+      {
+        "key": "remote.hosts",
+        "type": "string",
+        "title": "Remote Host Overrides",
+        "description": "Optional per-environment overrides: JSON object or one `env = http://host:port` / `env = ssh://user@host` per line.",
+        "default": ""
+      }
     ]
   },
   "capabilities": [
@@ -70,6 +148,9 @@
     },
     {
       "kind": "storage:own"
+    },
+    {
+      "kind": "settings:own"
     }
   ],
   "cover": {

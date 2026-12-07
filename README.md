@@ -45,7 +45,9 @@ Let's get back to work 🙂
 ## 🌟 Features
 
 - 🚀 **One click from the status bar:** `🚀 Brewlog · iPhone 18 Pro`. While it builds it shows the step and progress, turns green when the app runs and red when it fails.
-- 🍏🤖 **iOS and Android:** Xcode workspaces and projects, and Gradle builds. A worktree with both apps gets an iOS · Android switch.
+- 🍏🤖 **iOS, tvOS and Android:** Xcode workspaces and projects (including iPhone Duo and Apple TV simulators), and Gradle builds. A worktree with both apps gets an iOS · Android switch.
+- ☁️ **Remote paired Orca hosts:** switch to a worktree on a paired remote Mac (or Linux Android host) and build, run, stream logs, and preview its simulators right inside your local Orca desktop — over the built-in authenticated HTTP Bridge Server, with automatic passwordless SSH fallback.
+- 🖥️ **Live Emulator Preview:** one-click Preview attaches local or remote iOS/tvOS simulators and Android emulators/phones directly to Orca's Emulator pane.
 - 📱 **Simulators, emulators and phones:** iPhones and Android phones by cable or Wi-Fi. Plug one in and it shows up on its own.
 - 🌳 **Settings per worktree:** scheme or app module, configuration or build variant, and destination. A worktree with no destination, or whose one is unplugged or gone, runs on the last device used (in any worktree), or else the first available one.
 - 🧪 **A simulator per worktree:** "Simulator for this worktree" creates `<worktree> iPhone`, so several branches run side by side.
@@ -103,7 +105,24 @@ The panel has three parts:
 - **Run while it runs** → relaunches: stops the previous run and builds again.
 - **Stop** → ends the build, or the app it launched.
 - **Terminal** → shows the run's output. Closing that terminal doesn't stop the run.
-- **Command palette** → `Mobile Launchpad: Build & Run` and `Mobile Launchpad: Stop`.
+- **Command palette** → `Mobile Launchpad: Build & Run`, `Mobile Launchpad: Stop`, `Mobile Launchpad: Open Emulator Preview`, `Mobile Launchpad: Enable Remote Bridge Server`, and `Mobile Launchpad: Remote Bridge Status`.
+
+<a name="remote"></a>
+
+## ☁️ Remote Orca Hosts
+
+Mobile Launchpad supports worktrees on paired remote Orca servers (`--environment`, e.g. a remote Mac mini running Xcode + simulators and/or Android SDK):
+
+1. **Install Mobile Launchpad on both machines** (your desktop Orca and the remote Orca host).
+2. **Enable the Remote Bridge Server on the remote host** — either in Orca Settings → Plugins → Mobile Launchpad, or in any remote terminal on that host:
+   ```sh
+   "$TMPDIR/orca-launchpad/launchpad" bridge enable
+   ```
+   This generates a bearer token and listens on port `47821` (configurable via `bridge.server.port` / `bridge.server.bind`).
+3. **Connect from your desktop Orca** — switch to any worktree on the remote host and paste the token into the panel's **Connect** prompt (or set `remote.bridgeToken` in Mobile Launchpad settings).
+4. **Optional SSH fallback** — if the Bridge Server isn't running on the remote host and `remote.sshFallback` is enabled (default), Mobile Launchpad automatically falls back to multiplexed passwordless SSH (`ControlMaster`).
+
+Simulators (iOS including iPhone Duo, tvOS) and Android emulators/phones stream live into your desktop Orca's native Emulator pane via `orca emulator attach --environment <env>`. Physical iOS/tvOS devices build, install, launch and stream console logs (screen preview isn't available through Orca Emulator).
 
 <p align="center">
   <img src="assets/failed-dark.png" alt="A failed build: the launch card in red and the Swift errors with a button to open the full log in Console." width="300">
@@ -127,6 +146,7 @@ launchpad run --simulator            # on a simulator or emulator, a running one
 launchpad run --android              # the Android app, when the worktree has both
 launchpad run --configuration Release --follow   # print the build output as it goes
 launchpad status | stop | devices
+launchpad bridge enable | status | disable   # manage the Remote Bridge Server on this host
 ```
 
 | Exit code | Meaning |
@@ -185,6 +205,7 @@ run it again.*
 | `terminal:send` | Open the terminal that follows a run, and close it on the next run |
 | `notifications:show` | Tell you when the app is running, or the build failed or the app crashed |
 | `storage:own` | Each worktree's settings, the runs and build times, in the plugin's own folder |
+| `settings:own` | Remote Bridge Server and remote host connection settings |
 
 Mobile Launchpad changes nothing in your projects: builds go to Xcode's
 DerivedData and Gradle's `build/` folders. Disable it with
@@ -222,7 +243,9 @@ hidden or minimized).
 | `src/platforms/ios.ts`, `ios-parse.ts` | The iOS adapter and its parsers (`simctl`, `devicectl`, `xcodebuild`, crash reports) |
 | `src/platforms/android.ts`, `android-parse.ts` | The Android adapter and its parsers (`adb`, Gradle, logcat) |
 | `src/platforms/runner.ts` | Starts a run script in its own process group and follows its output |
-| `src/cli.ts` | The `launchpad` command |
+| `src/cli.ts` | The `launchpad` command (`run`, `status`, `stop`, `devices`, `bridge`) |
+| `src/orca-cli.ts` | Paired remote environment discovery, remote terminals, and Orca Emulator attach |
+| `src/remote/` | Authenticated HTTP Bridge Server/Client, SSH ControlMaster fallback, and `RemoteManager` |
 
 When you're done, `orca plugin dev unload .` removes the development copy.
 

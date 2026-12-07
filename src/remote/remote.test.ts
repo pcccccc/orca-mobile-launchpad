@@ -1,0 +1,211 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { assert, test } from 'orca/testing'
+import { BridgeClient } from './bridge-client'
+import { startBridgeServer } from './bridge-server'
+import { RemoteManager } from './manager'
+import {
+  DEFAULT_BRIDGE_PORT,
+  RemoteAuthError,
+  parseHostOverrides,
+  resolveRemoteTarget,
+  type RemoteBackend,
+  type RemoteSettings
+} from './types'
+
+test('parseHostOverrides and resolveRemoteTarget handle JSON and line formats', () => {
+  const lines = parseHostOverrides(`
+    # comment
+    10.55.0.2 = http://10.55.0.2:49000/
+    linux-box = ssh://dev@10.55.0.9
+    mac-mini = pc@10.55.0.3
+  `)
+  assert.deepEqual(lines['10.55.0.2'], { bridgeUrl: 'http://10.55.0.2:49000', mode: 'bridge' })
+  assert.deepEqual(lines['linux-box'], { sshTarget: 'dev@10.55.0.9', mode: 'ssh' })
+  assert.deepEqual(lines['mac-mini'], { sshTarget: 'pc@10.55.0.3', mode: 'auto' })
+
+  const settings: RemoteSettings = {
+    bridgePort: DEFAULT_BRIDGE_PORT,
+    bridgeToken: 'global-tok',
+    sshFallback: true,
+    sshUser: 'pc',
+    hosts: JSON.stringify({
+      '10.55.0.2': { bridgeUrl: 'http://10.55.0.2:48000', bridgeToken: 'custom-tok', mode: 'auto' }
+    })
+  }
+  const resolved = resolveRemoteTarget({ id: 'env-1', name: '10.55.0.2', host: '10.55.0.2' }, settings)
+  assert.equal(resolved.bridgeUrl, 'http://10.55.0.2:48000')
+  assert.equal(resolved.bridgeToken, 'custom-tok')
+  assert.equal(resolved.sshTarget, 'pc@10.55.0.2')
+  assert.equal(resolved.mode, 'auto')
+})
+
+test('BridgeServer enforces token on non-loopback and authenticates RPC end-to-end', async () => {
+  await assert.rejects(
+    () => startBridgeServer({ bind: '0.0.0.0', port: 0, token: '' }),
+    /requires a non-empty token/
+  )
+
+  const dir = await mkdtemp(join(tmpdir(), 'launchpad-bridge-test-'))
+  const prevWorkDir = process.env.MOBILE_LAUNCHPAD_WORKDIR
+  const prevRunner = process.env.MOBILE_LAUNCHPAD_RUNNER
+  const prevDevices = process.env.MOBILE_LAUNCHPAD_DEVICES
+  process.env.MOBILE_LAUNCHPAD_WORKDIR = join(dir, 'work')
+  process.env.MOBILE_LAUNCHPAD_RUNNER = join(dir, 'runner.sh')
+  process.env.MOBILE_LAUNCHPAD_DEVICES = join(dir, 'devices.json')
+
+  await writeFile(process.env.MOBILE_LAUNCHPAD_RUNNER, 'sleep 4\n')
+  await writeFile(
+    process.env.MOBILE_LAUNCHPAD_DEVICES,
+    JSON.stringify([
+      { platform: 'ios', kind: 'simulator', udid: 'DUO-1', name: 'iPhone Duo', state: 'booted', os: '27.2' },
+      { platform: 'android', kind: 'simulator', udid: 'Pixel_9', name: 'Pixel 9', state: 'shutdown', os: 'API 36' }
+    ])
+  )
+
+  const repo = join(dir, 'repo')
+  await mkdir(join(repo, 'App.xcworkspace'), { recursive: true })
+  await mkdir(join(repo, 'android', 'app'), { recursive: true })
+  await writeFile(join(repo, 'android', 'settings.gradle.kts'), 'rootProject.name = "Demo"\ninclude(":app")\n')
+  await writeFile(
+    join(repo, 'android', 'app', 'build.gradle.kts'),
+    'plugins { id("com.android.application") }\nandroid { buildTypes { create("staging") {} } }\n'
+  )
+
+  const server = await startBridgeServer({ bind: '127.0.0.1', port: 0, token: 'secret-token-123' })
+  try {
+    const wrong = new BridgeClient(server.address, 'wrong-token')
+    await assert.rejects(() => wrong.probe(), (err: unknown) => err instanceof RemoteAuthError)
+
+    const client = new BridgeClient(server.address, 'secret-token-123')
+    await client.probe()
+
+    const projects = await client.findProjects(repo)
+    assert.deepEqual(
+      projects.map((p) => `${p.platform}:${p.label}`),
+      ['ios:App.xcworkspace', 'android:android']
+    )
+
+    const targets = await client.listTargets('android', join(repo, 'android'))
+    assert.deepEqual(targets, { schemes: [':app'], appSchemes: [':app'] })
+
+    const configs = await client.listConfigurations('android', join(repo, 'android'), ':app')
+    assert.deepEqual(configs, ['debug', 'release', 'staging'])
+
+    const { devices } = await client.listDevices()
+    assert.equal(devices.length, 2)
+    assert.equal(devices[0]!.name, 'iPhone Duo')
+
+    const started = await client.startRun({
+      workspaceId: 'ws-remote',
+      workspacePath: repo,
+      platform: 'ios',
+      config: {
+        project: join(repo, 'App.xcworkspace'),
+        scheme: 'App',
+        configuration: 'Debug',
+        destination: { platform: 'ios', kind: 'simulator', udid: 'DUO-1', name: 'iPhone Duo' }
+      },
+      openEmulator: false
+    })
+    assert.ok(started.pid > 0)
+    assert.ok(started.followCommand.includes(started.outFile))
+
+    await writeFile(started.logFile, '/src/App.swift:9:3: error: bad token\n** BUILD FAILED **\n')
+    await writeFile(started.statusFile, 'failed:Build failed\n')
+    const polled = await client.pollRun({
+      pid: started.pid,
+      statusFile: started.statusFile,
+      logPath: started.logFile,
+      lastRaw: 'preparing'
+    })
+    assert.equal(polled.rawStatus, 'failed:Build failed')
+    assert.deepEqual(polled.errors, ['App.swift:9:3: error: bad token', '** BUILD FAILED **'])
+
+    const logContent = await client.readFile(started.logFile)
+    assert.match(logContent, /bad token/)
+
+    // Path traversal outside Mobile Launchpad logs must be refused with 403.
+    await assert.rejects(() => client.readFile('/etc/passwd'), /outside Mobile Launchpad logs/)
+
+    await client.stopRun(started.pid)
+  } finally {
+    await server.close()
+    if (prevWorkDir === undefined) delete process.env.MOBILE_LAUNCHPAD_WORKDIR
+    else process.env.MOBILE_LAUNCHPAD_WORKDIR = prevWorkDir
+    if (prevRunner === undefined) delete process.env.MOBILE_LAUNCHPAD_RUNNER
+    else process.env.MOBILE_LAUNCHPAD_RUNNER = prevRunner
+    if (prevDevices === undefined) delete process.env.MOBILE_LAUNCHPAD_DEVICES
+    else process.env.MOBILE_LAUNCHPAD_DEVICES = prevDevices
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+function stubBackend(kind: 'bridge' | 'ssh', probeImpl: () => Promise<void>): RemoteBackend {
+  return {
+    kind,
+    label: kind,
+    probe: probeImpl,
+    findProjects: async () => [],
+    listTargets: async () => ({ schemes: [], appSchemes: [] }),
+    listConfigurations: async () => ['Debug'],
+    listDevices: async () => ({ devices: [] }),
+    createSimulator: async () => 'UDID',
+    startRun: async () => ({ pid: 1, statusFile: '', logFile: '', outFile: '', followCommand: '' }),
+    pollRun: async () => ({ alive: false, rawStatus: '' }),
+    stopRun: async () => undefined,
+    readFile: async () => ''
+  }
+}
+
+test('RemoteManager prefers Bridge, falls back to SSH, and preserves RemoteAuthError', async () => {
+  const env = { id: 'env-1', name: '10.55.0.2', host: '10.55.0.2' }
+  const baseSettings: RemoteSettings = {
+    bridgePort: 47821,
+    bridgeToken: 'tok',
+    sshFallback: true,
+    sshUser: '',
+    hosts: ''
+  }
+
+  // 1) Bridge healthy → picks bridge without probing SSH.
+  let sshProbed = false
+  const m1 = new RemoteManager(async () => baseSettings, {
+    createBridge: () => stubBackend('bridge', async () => undefined),
+    createSsh: () =>
+      stubBackend('ssh', async () => {
+        sshProbed = true
+      })
+  })
+  const b1 = await m1.resolve(env)
+  assert.equal(b1.kind, 'bridge')
+  assert.equal(sshProbed, false)
+
+  // 2) Bridge offline + sshFallback true → falls back to SSH.
+  const m2 = new RemoteManager(async () => baseSettings, {
+    createBridge: () => stubBackend('bridge', async () => { throw new Error('ECONNREFUSED') }),
+    createSsh: () => stubBackend('ssh', async () => undefined)
+  })
+  const b2 = await m2.resolve(env)
+  assert.equal(b2.kind, 'ssh')
+
+  // 3) Bridge auth failure + SSH denied → surfaces RemoteAuthError instead of generic error.
+  const m3 = new RemoteManager(async () => baseSettings, {
+    createBridge: () => stubBackend('bridge', async () => { throw new RemoteAuthError('bad token') }),
+    createSsh: () => stubBackend('ssh', async () => { throw new Error('Permission denied') })
+  })
+  await assert.rejects(() => m3.resolve(env), (e: unknown) => e instanceof RemoteAuthError)
+
+  // 4) sshFallback false → never tries SSH.
+  let sshTriedWhenDisabled = false
+  const m4 = new RemoteManager(async () => ({ ...baseSettings, sshFallback: false }), {
+    createBridge: () => stubBackend('bridge', async () => { throw new Error('ECONNREFUSED') }),
+    createSsh: () =>
+      stubBackend('ssh', async () => {
+        sshTriedWhenDisabled = true
+      })
+  })
+  await assert.rejects(() => m4.resolve(env), /Could not connect to remote host 10\.55\.0\.2/)
+  assert.equal(sshTriedWhenDisabled, false)
+})

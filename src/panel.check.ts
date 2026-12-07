@@ -126,6 +126,73 @@ export default defineCheck({
     false
   ),
   noWorkspace: { results: { 'workspace.readContext': null } },
+  remoteMacReady: showcase(
+    {
+      workspace: {
+        id: '48ffc053::/Users/pc/orca/workspaces/AngelLive/ribbonworm',
+        name: 'ribbonworm',
+        branch: 'feat/duo-layout',
+        path: '/Users/pc/orca/workspaces/AngelLive/ribbonworm',
+        environment: { id: 'env-mac', name: '10.55.0.2', host: '10.55.0.2' }
+      },
+      projects: [
+        {
+          platform: 'ios',
+          kind: 'workspace',
+          path: '/Users/pc/orca/workspaces/AngelLive/ribbonworm/AngelLive.xcworkspace',
+          label: 'AngelLive.xcworkspace'
+        }
+      ],
+      config: {
+        project: '/Users/pc/orca/workspaces/AngelLive/ribbonworm/AngelLive.xcworkspace',
+        scheme: 'AngelLive',
+        configuration: 'Debug',
+        destination: { platform: 'ios', kind: 'simulator', udid: 'DUO-1', name: 'iPhone Duo' }
+      },
+      run: {
+        phase: 'running',
+        platform: 'ios',
+        scheme: 'AngelLive',
+        destinationName: 'iPhone Duo',
+        destinationUdid: 'DUO-1',
+        destinationKind: 'simulator',
+        startedAt: now - 90_000,
+        terminalId: 'term-r1',
+        transport: 'bridge'
+      },
+      otherRuns: [],
+      canNavigate: true,
+      transport: 'bridge'
+    },
+    true
+  ),
+  remoteSetupNeeded: {
+    requests: {
+      'state.get': {
+        workspace: {
+          id: '48ffc053::/Users/pc/orca/workspaces/AngelLive/ribbonworm',
+          name: 'ribbonworm',
+          branch: 'feat/duo-layout',
+          path: '/Users/pc/orca/workspaces/AngelLive/ribbonworm',
+          environment: { id: 'env-mac', name: '10.55.0.2', host: '10.55.0.2' }
+        },
+        projects: [],
+        config: { configuration: 'Debug' },
+        run: { phase: 'idle' },
+        otherRuns: [],
+        canNavigate: true,
+        remoteError:
+          'Could not connect to remote host 10.55.0.2. Install Mobile Launchpad on 10.55.0.2 and enable its Remote Bridge Server (port 47821).'
+      },
+      'devices.list': {
+        devices: [
+          { platform: 'ios', kind: 'simulator', udid: 'DUO-1', name: 'iPhone Duo', state: 'booted', os: '27.2' },
+          { platform: 'ios', kind: 'simulator', udid: 'ATV-1', name: 'Apple TV 4K', state: 'shutdown', os: '27.2', osFamily: 'tvos' }
+        ]
+      }
+    },
+    results: { 'workspace.readContext': null }
+  },
   demo: {
     results: { 'workspace.readContext': context, 'workspace.list': workspaces },
     storage: {

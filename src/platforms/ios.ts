@@ -17,6 +17,8 @@ const IOS_DIRS = [
   'iOS',
   'iosApp',
   'iOSApp',
+  'tvos',
+  'tvOS',
   'apple',
   'app',
   'App',
@@ -108,6 +110,7 @@ export async function listAppSchemes(projectPath: string): Promise<string[]> {
 }
 
 export async function listDevices(): Promise<{ devices: Device[]; error?: string }> {
+  if (process.platform !== 'darwin') return { devices: [] } // Xcode tools exist on macOS only
   const errors: string[] = []
   const simulators = exec('xcrun', ['simctl', 'list', 'devices', 'available', '-j'], {
     timeoutMs: 30_000
@@ -154,6 +157,8 @@ export type RunRequest = {
   /** The build's full output; also gets the runner's own step lines. */
   logFile: string
   openSimulatorApp: boolean
+  /** Optional Orca worktree ID so `orca emulator attach` targets the exact worktree. */
+  worktreeId?: string
 }
 
 /**
@@ -172,7 +177,8 @@ export async function startRun(request: RunRequest, outFile: string): Promise<nu
     request.scheme,
     request.configuration,
     request.openSimulatorApp ? '1' : '0',
-    request.logFile
+    request.logFile,
+    request.worktreeId ?? ''
   ]
   return spawnRunner(script, args, dirname(request.projectPath), outFile)
 }
@@ -184,10 +190,12 @@ export async function startRun(request: RunRequest, outFile: string): Promise<nu
  * SIGTERM to its process group (Stop) ends the app and marks the run `stopped`.
  */
 export const RUN_SCRIPT = String.raw`#!/bin/bash
-# Mobile Launchpad iOS runner. Written by the Mobile Launchpad Orca plugin; rewritten on every run.
+# Mobile Launchpad iOS/tvOS runner. Written by the Mobile Launchpad Orca plugin; rewritten on every run.
 set -o pipefail
 STATUS="$1"; KIND="$2"; UDID="$3"; CONTAINER_FLAG="$4"; CONTAINER="$5"
 SCHEME="$6"; CONFIG="$7"; OPEN_SIM="$8"; LOG="$9"
+shift 9
+WORKTREE_ID="$1"
 : > "$LOG"
 
 status() { printf '%s\n' "$*" > "$STATUS"; }
@@ -207,13 +215,26 @@ SIGNING=""
 # $SIGNING is unquoted on purpose: empty for simulators, one flag for devices.
 xcb() { xcrun xcodebuild "$CONTAINER_FLAG" "$CONTAINER" -scheme "$SCHEME" -configuration "$CONFIG" -destination "id=$UDID" $SIGNING "$@"; }
 
+ORCA_BIN="$(command -v orca 2>/dev/null || true)"
+if [ -z "$ORCA_BIN" ] && [ -x "/Applications/Orca.app/Contents/Resources/bin/orca" ]; then
+  ORCA_BIN="/Applications/Orca.app/Contents/Resources/bin/orca"
+fi
+
 if [ "$KIND" = simulator ]; then
   status preparing
   step "Booting simulator"
   xcrun simctl bootstatus "$UDID" -b > /dev/null || fail "Could not boot the simulator"
   if [ "$OPEN_SIM" = 1 ]; then
-    # Orca's emulator pane when this runs in an Orca terminal; else Simulator.app if installed.
-    if command -v orca > /dev/null && orca emulator attach "$UDID" --json > /dev/null 2>&1; then
+    # Orca's emulator pane when available; else Simulator.app if installed.
+    ATTACHED=0
+    if [ -n "$ORCA_BIN" ]; then
+      if [ -n "$WORKTREE_ID" ]; then
+        "$ORCA_BIN" emulator attach "$UDID" --worktree "id:$WORKTREE_ID" --focus --json > /dev/null 2>&1 && ATTACHED=1
+      else
+        "$ORCA_BIN" emulator attach "$UDID" --json > /dev/null 2>&1 && ATTACHED=1
+      fi
+    fi
+    if [ "$ATTACHED" = 1 ]; then
       printf "  Simulator shown in Orca's emulator pane\n"
     else
       open -g -b com.apple.iphonesimulator --args -CurrentDeviceUDID "$UDID" 2> /dev/null || true
@@ -231,10 +252,18 @@ else
   xcb -quiet build 2>&1 | tee -a "$LOG" || fail "Build failed"
 fi
 
-PRODUCTS=$(xcb -showBuildSettings 2> /dev/null | awk -F ' = ' '/^ *TARGET_BUILD_DIR = /{print $2; exit}')
+BUILD_SETTINGS=$(xcb -showBuildSettings 2> /dev/null)
+PRODUCTS=$(printf '%s\n' "$BUILD_SETTINGS" | awk -F ' = ' '/^ *TARGET_BUILD_DIR = /{print $2; exit}')
+FULL_PRODUCT=$(printf '%s\n' "$BUILD_SETTINGS" | awk -F ' = ' '/^ *FULL_PRODUCT_NAME = /{print $2; exit}')
 [ -d "$PRODUCTS" ] || fail "Scheme $SCHEME builds no app (is it a library or package scheme?). Pick an app scheme under Build."
-APP="$PRODUCTS/$SCHEME.app"
-[ -d "$APP" ] || APP=$(ls -td "$PRODUCTS"/*.app 2> /dev/null | head -1)
+APP=""
+if [ -n "$FULL_PRODUCT" ] && [ -d "$PRODUCTS/$FULL_PRODUCT" ]; then
+  APP="$PRODUCTS/$FULL_PRODUCT"
+elif [ -d "$PRODUCTS/$SCHEME.app" ]; then
+  APP="$PRODUCTS/$SCHEME.app"
+else
+  APP=$(ls -td "$PRODUCTS"/*.app 2> /dev/null | head -1)
+fi
 [ -d "$APP" ] || fail "Scheme $SCHEME builds no .app in $PRODUCTS. Pick an app scheme under Build."
 BUNDLE_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist" 2> /dev/null)
 EXECUTABLE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist" 2> /dev/null)
@@ -259,10 +288,10 @@ else
   step "Launching (Stop in Mobile Launchpad ends the app)"
   touch "$MARK"
   status running
-  # The console ends with an error too when the app is closed on the iPhone or another worktree
+  # The console ends with an error too when the app is closed on the device or another worktree
   # launches it: it only failed to launch if devicectl never said it launched it.
   console xcrun devicectl device process launch --device "$UDID" --terminate-existing --console "$BUNDLE_ID" \
-    || grep -q "Launched application" "$LAUNCH_OUT" || fail "Could not launch the app (is the iPhone locked?)"
+    || grep -q "Launched application" "$LAUNCH_OUT" || fail "Could not launch the app (is the device locked?)"
 fi
 
 # The app's console ended: a crash on the simulator leaves a report on this Mac.

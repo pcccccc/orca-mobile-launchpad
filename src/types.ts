@@ -4,16 +4,32 @@
 /** Platforms Launchpad knows how to build. */
 export type Platform = 'ios' | 'android'
 
-/** `simulator` is an iOS simulator or an Android emulator. */
+/** Apple OS family for an iOS/tvOS destination. Defaults to `'ios'` when omitted. */
+export type AppleOsFamily = 'ios' | 'tvos'
+
+/** `simulator` is an Apple simulator (iOS/tvOS) or an Android emulator. */
 export type DestinationKind = 'simulator' | 'device'
+
+/** A paired remote Orca server (`--environment`). */
+export type RemoteEnvironment = {
+  id: string
+  name: string
+  /** Hostname or IP parsed from the environment's WebSocket endpoint (e.g. `10.55.0.2`). */
+  host?: string
+}
+
+/** How the worker executes build/discovery commands for a workspace. */
+export type RemoteTransportKind = 'local' | 'bridge' | 'ssh'
 
 /** What a workspace remembers as "run here". */
 export type Destination = {
   platform: Platform
   kind: DestinationKind
-  /** iOS: the UDID. Android: the AVD name for an emulator, the adb serial for a device. */
+  /** iOS/tvOS: the UDID. Android: the AVD name for an emulator, the adb serial for a device. */
   udid: string
   name: string
+  /** Apple destinations only: `'tvos'` for Apple TV, `'ios'` (or omitted) for iPhone/iPad. */
+  osFamily?: AppleOsFamily
 }
 
 export type Device = Destination & {
@@ -82,10 +98,17 @@ export type RunState = {
   /** The runner's process group, and the file its output goes to. */
   pid?: number
   outPath?: string
+  /** Remote status file path on the remote host (used to poll remote runs). */
+  statusPath?: string
   destinationName?: string
+  destinationUdid?: string
+  destinationKind?: DestinationKind
+  destinationOsFamily?: AppleOsFamily
   scheme?: string
   /** Which app ran: older saved runs lack it. */
   platform?: Platform
+  /** Transport that started this run (`local`, `bridge`, or `ssh`). */
+  transport?: RemoteTransportKind
 }
 
 export type WorkspaceInfo = {
@@ -94,6 +117,8 @@ export type WorkspaceInfo = {
   name: string
   branch: string
   path: string
+  /** Present when this worktree lives on a paired remote Orca server. */
+  environment?: RemoteEnvironment
 }
 
 /** A run in a worktree other than the focused one. */
@@ -108,6 +133,10 @@ export type LaunchpadState = {
   otherRuns: OtherRun[]
   /** Whether Orca lets the plugin switch worktrees and focus terminals (`workspace:write`). */
   canNavigate: boolean
+  /** How Launchpad talks to the focused workspace's host. */
+  transport?: RemoteTransportKind
+  /** Actionable error when a remote workspace could not be reached via Bridge or SSH. */
+  remoteError?: string
 }
 
 export const ACTIVE_PHASES: readonly RunPhase[] = [
@@ -121,7 +150,21 @@ export function isActive(phase: RunPhase): boolean {
   return ACTIVE_PHASES.includes(phase)
 }
 
-/** The simulator name Launchpad gives a worktree, matching "<worktree> iPhone". */
-export function worktreeSimulatorName(workspaceName: string): string {
-  return `${workspaceName} iPhone`
+/** Stable key for per-worktree state/storage: keeps local paths compatible while isolating
+ *  remote worktrees that happen to share the same path on another machine. */
+export function workspaceKey(workspace: Pick<WorkspaceInfo, 'path' | 'environment'>): string {
+  return workspace.environment ? `env:${workspace.environment.id}:${workspace.path}` : workspace.path
+}
+
+/** Whether Orca's built-in Emulator pane can preview this destination live. */
+export function supportsEmulatorPreview(destination: Destination | undefined): boolean {
+  if (!destination) return false
+  // iOS/tvOS simulators and Android emulators/USB+Wi-Fi phones all support Orca Emulator attach.
+  // Physical iOS/tvOS devices (devicectl) do not stream video through Orca Emulator.
+  return destination.kind === 'simulator' || destination.platform === 'android'
+}
+
+/** The simulator name Launchpad gives a worktree, matching "<worktree> iPhone" or "<worktree> Apple TV". */
+export function worktreeSimulatorName(workspaceName: string, osFamily: AppleOsFamily = 'ios'): string {
+  return osFamily === 'tvos' ? `${workspaceName} Apple TV` : `${workspaceName} iPhone`
 }

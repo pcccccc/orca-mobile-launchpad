@@ -50,7 +50,7 @@ test('finds root and ios/ projects, prefers the workspace, ignores other folders
   const root = await fakeWorktree()
   try {
     const host = hostFor(root)
-    const worker = await mountWorker(main, { host, events: ['workspace.changed'], commands: ['launchpad.run', 'launchpad.stop'] })
+    const worker = await mountWorker(main, { host, events: ['workspace.changed'] })
     const s = await worker.request('state.get')
     assert.equal(s.workspace?.path, root)
     assert.deepEqual(s.projects.map((p) => p.label), ['App.xcworkspace', 'App.xcodeproj', 'ios/Widget.xcodeproj'])
@@ -67,7 +67,7 @@ test('config is kept per worktree and changing project drops the scheme', async 
   const root = await fakeWorktree()
   try {
     const host = hostFor(root)
-    const worker = await mountWorker(main, { host, events: ['workspace.changed'], commands: ['launchpad.run', 'launchpad.stop'] })
+    const worker = await mountWorker(main, { host, events: ['workspace.changed'] })
     await worker.request('state.get')
     await worker.request('config.update', { scheme: 'App', configuration: 'Release' })
     let s = await worker.request('config.update', {
@@ -93,7 +93,7 @@ test('hides the status bar item when the worktree has no Xcode project', async (
   const root = await mkdtemp(join(tmpdir(), 'launchpad-empty-'))
   try {
     const host = hostFor(root)
-    const worker = await mountWorker(main, { host, events: ['workspace.changed'], commands: ['launchpad.run', 'launchpad.stop'] })
+    const worker = await mountWorker(main, { host, events: ['workspace.changed'] })
     await worker.emit('workspace.changed', {
       context: { workspaceId: 'ws-1', branch: 'main', displayName: 'web', terminals: [] }
     })
@@ -109,7 +109,7 @@ test('a folder of repositories is not an iOS project', async () => {
   const root = await mkdtemp(join(tmpdir(), 'launchpad-repos-'))
   await mkdir(join(root, 'SkyStream', 'SkyStream.xcodeproj'), { recursive: true })
   try {
-    const worker = await mountWorker(main, { host: hostFor(root), events: ['workspace.changed'], commands: ['launchpad.run', 'launchpad.stop'] })
+    const worker = await mountWorker(main, { host: hostFor(root), events: ['workspace.changed'] })
     const s = await worker.request('state.get')
     assert.deepEqual(s.projects, [])
     await worker.deactivate()
@@ -121,7 +121,7 @@ test('a folder of repositories is not an iOS project', async () => {
 test('state stays plain JSON after a run reports its phases', async () => {
   const root = await fakeWorktree()
   try {
-    const worker = await mountWorker(main, { host: hostFor(root), events: ['workspace.changed'], commands: ['launchpad.run', 'launchpad.stop'] })
+    const worker = await mountWorker(main, { host: hostFor(root), events: ['workspace.changed'] })
     const s = await worker.request('config.update', { configuration: 'Release' })
     assert.equal(JSON.stringify(s).includes('undefined'), false)
     await worker.deactivate()
@@ -137,7 +137,7 @@ test('a failed build reports its errors and log tail', async () => {
       'terminal.create': { terminalId: 't-1' },
       'terminal.list': { terminals: [{ id: 't-1' }], truncated: false }
     })
-    const worker = await mountWorker(main, { host, events: ['workspace.changed'], commands: ['launchpad.run', 'launchpad.stop'] })
+    const worker = await mountWorker(main, { host, events: ['workspace.changed'] })
     await worker.request('config.update', {
       scheme: 'App',
       destination: { platform: 'ios', kind: 'simulator', udid: 'SIM', name: 'iPhone 18 Pro' }
@@ -179,7 +179,7 @@ test('a run keeps showing, and the status bar says so, after switching worktree'
         'terminal.list': { terminals: [{ id: 't-1' }], truncated: false }
       }
     })
-    const worker = await mountWorker(main, { host, events: ['workspace.changed'], commands: ['launchpad.run', 'launchpad.stop'] })
+    const worker = await mountWorker(main, { host, events: ['workspace.changed'] })
     await worker.request('config.update', {
       scheme: 'App',
       destination: { platform: 'ios', kind: 'simulator', udid: 'SIM', name: 'iPhone 18 Pro' }
@@ -218,7 +218,7 @@ test('closing the run terminal does not stop the build; Terminal opens a new one
         'terminal.create': () => ({ terminalId: `t-${++created}` })
       }
     })
-    const worker = await mountWorker(main, { host, events: ['workspace.changed'], commands: ['launchpad.run', 'launchpad.stop'] })
+    const worker = await mountWorker(main, { host, events: ['workspace.changed'] })
     await worker.request('config.update', {
       scheme: 'App',
       destination: { platform: 'ios', kind: 'simulator', udid: 'SIM', name: 'iPhone 18 Pro' }
@@ -260,7 +260,7 @@ test('launchpad run reports a failed build with its errors; status and stop work
   const root = await fakeWorktree()
   try {
     const host = hostFor(root, { 'terminal.create': { terminalId: 't-1' }, 'terminal.list': { terminals: [{ id: 't-1' }], truncated: false } })
-    const worker = await mountWorker(main, { host, events: ['workspace.changed'], commands: ['launchpad.run', 'launchpad.stop'] })
+    const worker = await mountWorker(main, { host, events: ['workspace.changed'] })
     await worker.request('config.update', {
       scheme: 'App',
       destination: { platform: 'ios', kind: 'simulator', udid: 'SIM', name: 'iPhone 18 Pro' }
@@ -304,7 +304,7 @@ test('runs survive a worker restart', async () => {
   try {
     const results = { 'terminal.create': { terminalId: 't-1' }, 'terminal.list': { terminals: [{ id: 't-1' }], truncated: false } }
     const host = hostFor(root, results)
-    const first = await mountWorker(main, { host, events: ['workspace.changed'], commands: ['launchpad.run', 'launchpad.stop'] })
+    const first = await mountWorker(main, { host, events: ['workspace.changed'] })
     await first.request('config.update', {
       scheme: 'App',
       destination: { platform: 'ios', kind: 'simulator', udid: 'SIM', name: 'iPhone 18 Pro' }
@@ -313,7 +313,7 @@ test('runs survive a worker restart', async () => {
     await new Promise((resolve) => setTimeout(resolve, 200)) // storage writes are queued
     await first.deactivate()
     // A new worker over the same storage (a reinstall) finds the run still going.
-    const second = await mountWorker(main, { host, events: ['workspace.changed'], commands: ['launchpad.run', 'launchpad.stop'] })
+    const second = await mountWorker(main, { host, events: ['workspace.changed'] })
     await until(async () => (await second.request('state.get')).run.phase === 'preparing', 3000)
     await second.request('stop', {})
     await second.deactivate()
@@ -341,7 +341,7 @@ test('a worktree with iOS and Android: switching platform resets variant and des
   try {
     const android = await addAndroid(root)
     const host = hostFor(root, { 'terminal.create': { terminalId: 't-1' }, 'terminal.list': { terminals: [{ id: 't-1' }], truncated: false } })
-    const worker = await mountWorker(main, { host, events: ['workspace.changed'], commands: ['launchpad.run', 'launchpad.stop'] })
+    const worker = await mountWorker(main, { host, events: ['workspace.changed'] })
     let s = await worker.request('state.get')
     // iOS projects first; the Gradle build last, named by rootProject.name.
     assert.deepEqual(s.projects.at(-1), { platform: 'android', kind: 'gradle', path: android, label: 'android', name: 'Brewlog' })
@@ -397,7 +397,7 @@ test('a worktree with no destination runs on the last device used, or the first 
         'terminal.list': { terminals: [{ id: 't-1' }], truncated: false }
       }
     })
-    const worker = await mountWorker(main, { host, events: ['workspace.changed'], commands: ['launchpad.run', 'launchpad.stop'] })
+    const worker = await mountWorker(main, { host, events: ['workspace.changed'] })
     const focus = (id: string, name: string) =>
       worker.emit('workspace.changed', { context: { workspaceId: id, branch: 'main', displayName: name, terminals: [] } })
     await worker.request('config.update', { scheme: 'App', destination: { platform: 'ios', kind: 'device', udid: 'PHONE', name: 'Test iPhone' } })
@@ -437,5 +437,109 @@ test('a worktree with no destination runs on the last device used, or the first 
     await listDevices(DEVICES)
     await rm(root, { recursive: true, force: true })
     await rm(other, { recursive: true, force: true })
+  }
+})
+
+test('remote paired workspace resolves via environment fixture and runs over Bridge Server', async () => {
+  const { startBridgeServer } = await import('./remote/bridge-server')
+  const { clearOrcaCliCache } = await import('./orca-cli')
+  const remoteRoot = await fakeWorktree()
+  const envFile = join(fakeRunnerDir, 'environments.json')
+  const server = await startBridgeServer({ bind: '127.0.0.1', port: 0, token: 'bridge-test-token' })
+  const prevEnvs = process.env.MOBILE_LAUNCHPAD_ENVIRONMENTS
+  const prevDisableCli = process.env.MOBILE_LAUNCHPAD_DISABLE_ORCA_CLI
+  try {
+    process.env.MOBILE_LAUNCHPAD_DISABLE_ORCA_CLI = '1'
+    process.env.MOBILE_LAUNCHPAD_ENVIRONMENTS = envFile
+    await writeFile(
+      envFile,
+      JSON.stringify({
+        environments: [{ id: 'env-mac', name: '10.55.0.2', host: '127.0.0.1' }],
+        worktrees: {
+          'env-mac': [{ id: 'wt-remote-1', name: 'ribbonworm', branch: 'feat/duo', path: remoteRoot }]
+        }
+      })
+    )
+    clearOrcaCliCache()
+
+    const host = mockHost({
+      results: {
+        'workspace.readContext': { workspaceId: 'wt-remote-1', branch: 'feat/duo', displayName: 'ribbonworm', terminals: [] },
+        'workspace.list': { workspaces: [], truncated: false }
+      },
+      settings: {
+        'remote.bridgePort': server.port,
+        'remote.bridgeToken': 'wrong-token',
+        'remote.sshFallback': false
+      }
+    })
+    const worker = await mountWorker(main, { host, events: ['workspace.changed'] })
+
+    // Initially fails with auth error because token mismatches.
+    let s = await worker.request('state.get')
+    assert.equal(s.workspace?.environment?.name, '10.55.0.2')
+    assert.match(s.remoteError ?? '', /rejected the token/i)
+    assert.deepEqual(s.projects, [])
+
+    // Configuring the correct token via remote.configure connects immediately.
+    s = await worker.request('remote.configure', { envId: 'env-mac', bridgeToken: 'bridge-test-token' })
+    assert.equal(s.remoteError, undefined)
+    assert.equal(s.transport, 'bridge')
+    assert.equal(s.projects[0]?.label, 'App.xcworkspace')
+
+    // Devices come from the remote Bridge Server.
+    const { devices } = await worker.request('devices.list')
+    assert.ok(devices.some((d) => d.udid === 'SIM'))
+
+    // Preview succeeds for simulator and explains limitation for physical iPhone.
+    await worker.request('config.update', {
+      scheme: 'App',
+      destination: { platform: 'ios', kind: 'simulator', udid: 'SIM', name: 'iPhone 18 Pro' }
+    })
+    const simPreview = await worker.request('preview.open', {})
+    assert.equal(simPreview.attached, true)
+
+    await worker.request('config.update', {
+      destination: { platform: 'ios', kind: 'device', udid: 'PHONE', name: 'Test iPhone' }
+    })
+    const phonePreview = await worker.request('preview.open', {})
+    assert.equal(phonePreview.attached, false)
+    assert.match(phonePreview.message ?? '', /Physical iOS\/tvOS devices/)
+
+    await worker.deactivate()
+  } finally {
+    await server.close()
+    clearOrcaCliCache()
+    if (prevEnvs === undefined) delete process.env.MOBILE_LAUNCHPAD_ENVIRONMENTS
+    else process.env.MOBILE_LAUNCHPAD_ENVIRONMENTS = prevEnvs
+    if (prevDisableCli === undefined) delete process.env.MOBILE_LAUNCHPAD_DISABLE_ORCA_CLI
+    else process.env.MOBILE_LAUNCHPAD_DISABLE_ORCA_CLI = prevDisableCli
+    await rm(remoteRoot, { recursive: true, force: true })
+  }
+})
+
+test('launchpad bridge CLI enables, inspects, and disables the Bridge Server', async () => {
+  const root = await fakeWorktree()
+  try {
+    const host = hostFor(root)
+    const worker = await mountWorker(main, { host, events: ['workspace.changed'] })
+    await until(async () => (await readdir(join(process.env.MOBILE_LAUNCHPAD_WORKDIR!, 'requests'))).includes('.alive'))
+
+    const enabled = await launchpad(root, 'bridge', 'enable', '--bind', '127.0.0.1', '--port', '0', '--token', 'cli-tok-99')
+    assert.equal(enabled.code, 0, enabled.out)
+    assert.match(enabled.out, /Remote Bridge Server listening on http:\/\/127\.0\.0\.1:\d+/)
+    assert.match(enabled.out, /Token: cli-tok-99/)
+
+    const status = await launchpad(root, 'bridge', 'status', '--show-token')
+    assert.equal(status.code, 0, status.out)
+    assert.match(status.out, /Token: cli-tok-99/)
+
+    const disabled = await launchpad(root, 'bridge', 'disable')
+    assert.equal(disabled.code, 0, disabled.out)
+    assert.match(disabled.out, /disabled/)
+
+    await worker.deactivate()
+  } finally {
+    await rm(root, { recursive: true, force: true })
   }
 })

@@ -4,13 +4,18 @@
 
 /** The request a `launchpad` invocation leaves: one `key<TAB>value` per line. */
 export type CliRequest = {
-  cmd: 'run' | 'stop' | 'status' | 'devices'
+  cmd: 'run' | 'stop' | 'status' | 'devices' | 'bridge'
   cwd?: string
   device?: string // present (maybe empty) with --device
   simulator?: string // present (maybe empty) with --simulator
   scheme?: string
   configuration?: string
   platform?: 'ios' | 'android'
+  bridgeAction?: 'status' | 'enable' | 'disable'
+  token?: string
+  port?: string
+  bind?: string
+  showToken?: string
 }
 
 export function parseRequest(text: string): CliRequest | null {
@@ -20,12 +25,15 @@ export function parseRequest(text: string): CliRequest | null {
     if (tab > 0) fields[line.slice(0, tab)] = line.slice(tab + 1)
   }
   const cmd = fields.cmd
-  if (cmd !== 'run' && cmd !== 'stop' && cmd !== 'status' && cmd !== 'devices') return null
+  if (cmd !== 'run' && cmd !== 'stop' && cmd !== 'status' && cmd !== 'devices' && cmd !== 'bridge') return null
   const request: CliRequest = { cmd }
-  for (const key of ['cwd', 'device', 'simulator', 'scheme', 'configuration'] as const) {
+  for (const key of ['cwd', 'device', 'simulator', 'scheme', 'configuration', 'token', 'port', 'bind', 'showToken'] as const) {
     if (key in fields) request[key] = fields[key]
   }
   if (fields.platform === 'ios' || fields.platform === 'android') request.platform = fields.platform
+  if (fields.bridgeAction === 'status' || fields.bridgeAction === 'enable' || fields.bridgeAction === 'disable') {
+    request.bridgeAction = fields.bridgeAction
+  }
   return request
 }
 
@@ -38,7 +46,7 @@ usage() {
   cat << 'USAGE'
 Usage: launchpad <command> [options]
 
-Builds and runs the iOS or Android app of the Orca worktree you are in, through Mobile Launchpad:
+Builds and runs the iOS, tvOS or Android app of the Orca worktree you are in, through Mobile Launchpad:
 the run shows up in Orca's panel and status bar, and this command reports how it went.
 
 Commands:
@@ -46,17 +54,23 @@ Commands:
   status     The worktree's current run.
   stop       Stop the worktree's run: the build, or the app it launched.
   devices    List the simulators, emulators and phones you can run on.
+  bridge     Manage this host's Remote Bridge Server (status | enable | disable).
 
 Options for run:
   --ios, --android       Which app, when the worktree has both (default: the one chosen in Orca).
   --device [NAME]        On a phone: the first connected one, or the one whose name has NAME.
-  --simulator [NAME]     On a simulator (iOS) or emulator (Android): a running one, or the one
+  --simulator [NAME]     On a simulator (iOS/tvOS) or emulator (Android): a running one, or the one
                          whose name has NAME.
-  --scheme NAME          iOS: the Xcode scheme. Android: the app module, such as :app.
-  --configuration NAME   iOS: Debug or Release. Android: the build variant, such as debug.
+  --scheme NAME          iOS/tvOS: the Xcode scheme. Android: the app module, such as :app.
+  --configuration NAME   iOS/tvOS: Debug or Release. Android: the build variant, such as debug.
   --follow               Print the build output as it goes (default: one line per step).
   --no-wait              Start the run and exit at once.
   What you pass becomes the worktree's choice in Orca's panel as well.
+
+Options for bridge:
+  launchpad bridge status [--show-token]
+  launchpad bridge enable [--token TOKEN] [--port PORT] [--bind ADDR]
+  launchpad bridge disable
 
 Exit codes: 0 the app is running (or ran and exited), 1 the build or launch failed,
 2 the app crashed, 3 Mobile Launchpad is not reachable (is Orca open?), 4 bad usage, 130 stopped.
@@ -72,7 +86,9 @@ die() {
 
 alive() {
   [ -f "$REQ_DIR/.alive" ] || return 1
-  local age=$(( $(date +%s) - $(stat -f %m "$REQ_DIR/.alive") ))
+  local mtime
+  mtime=$(stat -f %m "$REQ_DIR/.alive" 2> /dev/null || stat -c %Y "$REQ_DIR/.alive" 2> /dev/null || printf 0)
+  local age=$(( $(date +%s) - mtime ))
   [ "$age" -lt 6 ]
 }
 
@@ -89,6 +105,11 @@ ask() {
     if [ -n "$SCHEME_ARG" ]; then printf 'scheme\t%s\n' "$SCHEME_ARG"; fi
     if [ -n "$CONFIG_ARG" ]; then printf 'configuration\t%s\n' "$CONFIG_ARG"; fi
     if [ -n "$PLATFORM" ]; then printf 'platform\t%s\n' "$PLATFORM"; fi
+    if [ -n "$BRIDGE_ACTION" ]; then printf 'bridgeAction\t%s\n' "$BRIDGE_ACTION"; fi
+    if [ -n "$BRIDGE_TOKEN" ]; then printf 'token\t%s\n' "$BRIDGE_TOKEN"; fi
+    if [ -n "$BRIDGE_PORT" ]; then printf 'port\t%s\n' "$BRIDGE_PORT"; fi
+    if [ -n "$BRIDGE_BIND" ]; then printf 'bind\t%s\n' "$BRIDGE_BIND"; fi
+    if [ "$SHOW_TOKEN" = 1 ]; then printf 'showToken\t1\n'; fi
   } > "$tmp"
   mv "$tmp" "$REQ_DIR/req-$ID.txt"
   local i=0
@@ -106,12 +127,26 @@ ask() {
 CMD="$1"
 shift
 case "$CMD" in
-  run | status | stop | devices) ;;
+  run | status | stop | devices | bridge) ;;
   -h | --help | help) usage; exit 0 ;;
   *) usage >&2; exit 4 ;;
 esac
 
 HAS_DEVICE=0; DEVICE=""; HAS_SIM=0; SIM=""; SCHEME_ARG=""; CONFIG_ARG=""; PLATFORM=""; FOLLOW=0; WAIT=1
+BRIDGE_ACTION=""; BRIDGE_TOKEN=""; BRIDGE_PORT=""; BRIDGE_BIND=""; SHOW_TOKEN=0
+
+if [ "$CMD" = "bridge" ]; then
+  if [ $# -eq 0 ]; then
+    BRIDGE_ACTION="status"
+  else
+    case "$1" in
+      status | enable | disable) BRIDGE_ACTION="$1"; shift ;;
+      -h | --help) usage; exit 0 ;;
+      *) die "unknown bridge action $1 (use status, enable, or disable)" ;;
+    esac
+  fi
+fi
+
 while [ $# -gt 0 ]; do
   case "$1" in
     --device)
@@ -126,6 +161,10 @@ while [ $# -gt 0 ]; do
     --android) PLATFORM=android ;;
     --follow) FOLLOW=1 ;;
     --no-wait) WAIT=0 ;;
+    --token) [ $# -ge 2 ] || die "--token needs a value"; BRIDGE_TOKEN="$2"; shift ;;
+    --port) [ $# -ge 2 ] || die "--port needs a port number"; BRIDGE_PORT="$2"; shift ;;
+    --bind) [ $# -ge 2 ] || die "--bind needs an address"; BRIDGE_BIND="$2"; shift ;;
+    --show-token) SHOW_TOKEN=1 ;;
     -h | --help) usage; exit 0 ;;
     *) die "unknown option $1 (see launchpad --help)" ;;
   esac
@@ -138,6 +177,7 @@ ask
 case "$CMD" in
   devices) say "$DEVICES"; exit 0 ;;
   stop) say "$MESSAGE"; exit 0 ;;
+  bridge) say "$MESSAGE"; exit 0 ;;
   status)
     say "$WORKSPACE: $PHASE_LABEL"
     [ -n "$DETAIL" ] && say "$DETAIL"

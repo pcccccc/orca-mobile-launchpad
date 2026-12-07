@@ -1,6 +1,6 @@
 // Pure parsers for Xcode's JSON outputs, kept apart from the code that runs the tools so tests
 // can feed them fixtures.
-import type { Device } from '../types'
+import type { AppleOsFamily, Device } from '../types'
 
 type SimctlDevice = {
   udid: string
@@ -10,14 +10,17 @@ type SimctlDevice = {
   deviceTypeIdentifier?: string
 }
 
-/** `xcrun simctl list devices available -j` → iOS simulators, booted first, then by name. */
+/** `xcrun simctl list devices available -j` → iOS and tvOS simulators, booted first, then by name. */
 export function parseSimctlDevices(json: string): Device[] {
   const data = JSON.parse(json) as { devices?: Record<string, SimctlDevice[]> }
   const out: Device[] = []
   for (const [runtimeId, devices] of Object.entries(data.devices ?? {})) {
-    const match = /SimRuntime\.iOS-(\d+)-(\d+)(?:-(\d+))?$/.exec(runtimeId)
-    if (!match) continue // watchOS, tvOS, visionOS: not yet
-    const os = [match[1], match[2], match[3]].filter(Boolean).join('.')
+    // Matches both standard runtimes (`SimRuntime.iOS-27-0`, `SimRuntime.tvOS-27-2`) and
+    // device-specialized runtimes (`SimRuntime.iOS-27-2-iPhone19-4` for iPhone Duo).
+    const match = /SimRuntime\.(iOS|tvOS)-(\d+)-(\d+)(?:-(\d+))?(?:-[A-Za-z][A-Za-z0-9-]*)?$/.exec(runtimeId)
+    if (!match) continue // watchOS, visionOS: not yet
+    const osFamily: AppleOsFamily = match[1] === 'tvOS' ? 'tvos' : 'ios'
+    const os = [match[2], match[3], match[4]].filter(Boolean).join('.')
     for (const d of devices) {
       if (d.isAvailable === false) continue
       out.push({
@@ -27,6 +30,7 @@ export function parseSimctlDevices(json: string): Device[] {
         name: d.name,
         state: d.state === 'Booted' ? 'booted' : 'shutdown',
         os,
+        ...(osFamily === 'tvos' ? { osFamily } : {}),
         ...(d.deviceTypeIdentifier ? { deviceTypeId: d.deviceTypeIdentifier } : {}),
         runtimeId
       })
@@ -35,6 +39,7 @@ export function parseSimctlDevices(json: string): Device[] {
   return out.sort(
     (a, b) =>
       Number(b.state === 'booted') - Number(a.state === 'booted') ||
+      Number((a.osFamily ?? 'ios') === 'tvos') - Number((b.osFamily ?? 'ios') === 'tvos') ||
       a.name.localeCompare(b.name) ||
       compareVersions(b.os, a.os)
   )
@@ -47,13 +52,14 @@ type DevicectlDevice = {
   hardwareProperties?: { udid?: string; reality?: string; platform?: string }
 }
 
-/** `xcrun devicectl list devices --json-output <file>` → physical iOS devices, connected first. */
+/** `xcrun devicectl list devices --json-output <file>` → physical iOS and tvOS devices, connected first. */
 export function parseDevicectlDevices(json: string): Device[] {
   const data = JSON.parse(json) as { result?: { devices?: DevicectlDevice[] } }
   const out: Device[] = []
   for (const d of data.result?.devices ?? []) {
     const hw = d.hardwareProperties ?? {}
-    if (hw.reality !== 'physical' || hw.platform !== 'iOS') continue
+    if (hw.reality !== 'physical' || (hw.platform !== 'iOS' && hw.platform !== 'tvOS')) continue
+    const osFamily: AppleOsFamily = hw.platform === 'tvOS' ? 'tvos' : 'ios'
     const conn = d.connectionProperties ?? {}
     const transport =
       conn.transportType === 'wired'
@@ -67,8 +73,9 @@ export function parseDevicectlDevices(json: string): Device[] {
       kind: 'device',
       // xcodebuild's `-destination id=` wants the hardware UDID; devicectl accepts it too.
       udid: hw.udid ?? d.identifier,
-      name: d.deviceProperties?.name ?? 'iPhone',
+      name: d.deviceProperties?.name ?? (osFamily === 'tvos' ? 'Apple TV' : 'iPhone'),
       state: connected ? 'connected' : 'unavailable',
+      ...(osFamily === 'tvos' ? { osFamily } : {}),
       ...(transport ? { transport } : {}),
       os: d.deviceProperties?.osVersionNumber ?? ''
     })
@@ -76,8 +83,18 @@ export function parseDevicectlDevices(json: string): Device[] {
   return out.sort(
     (a, b) =>
       Number(b.state === 'connected') - Number(a.state === 'connected') ||
+      Number((a.osFamily ?? 'ios') === 'tvos') - Number((b.osFamily ?? 'ios') === 'tvos') ||
       a.name.localeCompare(b.name)
   )
+}
+
+/** Infers whether an Xcode scheme targets tvOS or iOS from its name. */
+export function inferAppleOsFamily(scheme?: string): AppleOsFamily {
+  if (!scheme) return 'ios'
+  if (/(?:tvos|appletv)/i.test(scheme)) return 'tvos'
+  if (/(?:^|[-_\s])tv(?:$|[-_\s])/i.test(scheme)) return 'tvos'
+  if (/[a-z0-9]TV(?:$|[-_\s])/.test(scheme) || /^TV[A-Z0-9_-]/.test(scheme)) return 'tvos'
+  return 'ios'
 }
 
 /** `xcodebuild -list -json` → scheme names. */
@@ -106,18 +123,33 @@ export function preferredScheme(
   return schemes.find((s) => !/(tests?|package|-Package)$/i.test(s)) ?? schemes[0]
 }
 
-/** Picks a default destination: a booted simulator named for the worktree, any booted iPhone,
- *  the newest iPhone simulator, then anything. */
-export function preferredDestination(devices: readonly Device[], simulatorName: string): Device | undefined {
+/** Picks a default destination: a booted simulator named for the worktree, any booted simulator
+ *  matching the preferred OS family (iOS vs tvOS), the newest matching simulator, then anything. */
+export function preferredDestination(
+  devices: readonly Device[],
+  simulatorName: string,
+  osFamily: AppleOsFamily = 'ios'
+): Device | undefined {
   const sims = devices.filter((d) => d.kind === 'simulator')
+  const sameFamily = sims.filter((d) => (d.osFamily ?? 'ios') === osFamily)
+  const pool = sameFamily.length ? sameFamily : sims
+  if (osFamily === 'tvos') {
+    return (
+      pool.find((d) => d.name === simulatorName) ??
+      pool.find((d) => d.state === 'booted') ??
+      [...pool].sort((a, b) => compareVersions(b.os, a.os))[0] ??
+      devices.find((d) => (d.osFamily ?? 'ios') === 'tvos') ??
+      devices[0]
+    )
+  }
   return (
-    sims.find((d) => d.name === simulatorName) ??
-    sims.find((d) => d.state === 'booted' && /iPhone/.test(d.name)) ??
-    sims.find((d) => d.state === 'booted') ??
-    [...sims]
+    pool.find((d) => d.name === simulatorName) ??
+    pool.find((d) => d.state === 'booted' && /iPhone/.test(d.name)) ??
+    pool.find((d) => d.state === 'booted') ??
+    [...pool]
       .filter((d) => /iPhone/.test(d.name))
       .sort((a, b) => compareVersions(b.os, a.os))[0] ??
-    sims[0] ??
+    pool[0] ??
     devices[0]
   )
 }

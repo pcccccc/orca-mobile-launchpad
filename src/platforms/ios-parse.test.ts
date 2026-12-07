@@ -2,6 +2,7 @@ import { assert, test } from 'orca/testing'
 import {
   compareVersions,
   extractBuildErrors,
+  inferAppleOsFamily,
   logTail,
   schemeBuildsApp,
   summarizeCrash,
@@ -126,4 +127,67 @@ test('crash summary: exception, reason and the crashed thread', () => {
   assert.match(summary, /Fatal error: Index out of range/)
   assert.match(summary, /Thread 1 crashed \(com.apple.main-thread\)/)
   assert.match(summary, /Barista\s+CartView.total/)
+})
+
+test('simctl: parses iPhone Duo specialized runtime and tvOS simulators', () => {
+  const json = JSON.stringify({
+    devices: {
+      'com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4': [
+        { udid: 'DUO', name: 'iPhone Duo', state: 'Booted', isAvailable: true, deviceTypeIdentifier: 'dt.iPhone-Duo' }
+      ],
+      'com.apple.CoreSimulator.SimRuntime.tvOS-27-2': [
+        { udid: 'ATV', name: 'Apple TV 4K (4th generation)', state: 'Shutdown', isAvailable: true, deviceTypeIdentifier: 'dt.Apple-TV-4K' }
+      ],
+      'com.apple.CoreSimulator.SimRuntime.xrOS-3-0': [
+        { udid: 'VP', name: 'Apple Vision Pro', state: 'Shutdown', isAvailable: true }
+      ]
+    }
+  })
+  const sims = parseSimctlDevices(json)
+  assert.deepEqual(
+    sims.map((d) => ({ udid: d.udid, name: d.name, os: d.os, state: d.state, osFamily: d.osFamily ?? 'ios' })),
+    [
+      { udid: 'DUO', name: 'iPhone Duo', os: '27.2', state: 'booted', osFamily: 'ios' },
+      { udid: 'ATV', name: 'Apple TV 4K (4th generation)', os: '27.2', state: 'shutdown', osFamily: 'tvos' }
+    ]
+  )
+  assert.equal(preferredDestination(sims, 'ribbonworm Apple TV', 'tvos')?.udid, 'ATV')
+  assert.equal(preferredDestination(sims, 'ribbonworm iPhone', 'ios')?.udid, 'DUO')
+})
+
+test('devicectl: includes physical Apple TV (tvOS) devices', () => {
+  const json = JSON.stringify({
+    result: {
+      devices: [
+        {
+          identifier: 'ATV-1',
+          connectionProperties: { transportType: 'localNetwork', tunnelState: 'connected' },
+          deviceProperties: { name: 'Living Room Apple TV', osVersionNumber: '27.2' },
+          hardwareProperties: { udid: 'ATV-UDID', reality: 'physical', platform: 'tvOS' }
+        }
+      ]
+    }
+  })
+  const devices = parseDevicectlDevices(json)
+  assert.deepEqual(devices, [
+    {
+      platform: 'ios',
+      kind: 'device',
+      udid: 'ATV-UDID',
+      name: 'Living Room Apple TV',
+      state: 'connected',
+      osFamily: 'tvos',
+      transport: 'wifi',
+      os: '27.2'
+    }
+  ])
+})
+
+test('inferAppleOsFamily detects tvOS scheme naming patterns', () => {
+  assert.equal(inferAppleOsFamily('AngelLive'), 'ios')
+  assert.equal(inferAppleOsFamily('AngelLiveTV'), 'tvos')
+  assert.equal(inferAppleOsFamily('AngelLive-tvOS'), 'tvos')
+  assert.equal(inferAppleOsFamily('TVPlayer'), 'tvos')
+  assert.equal(inferAppleOsFamily('AppleTV'), 'tvos')
+  assert.equal(inferAppleOsFamily('ActivityApp'), 'ios')
 })

@@ -1,5 +1,5 @@
 // The panel <-> worker contract, declared once: src/panel.tsx and src/worker.ts both read it.
-import type { Device, LaunchpadState, WorkspaceConfig } from './types'
+import type { AppleOsFamily, Device, LaunchpadState, WorkspaceConfig } from './types'
 
 export {}
 
@@ -12,22 +12,36 @@ declare module 'orca' {
       input: { refresh?: boolean }
       output: { schemes: string[]; appSchemes: string[]; configurations?: string[]; error?: string }
     }
-    /** Simulators and physical devices for the selected project's platform. */
+    /** Simulators and physical devices for the focused host. */
     'devices.list': { output: { devices: Device[]; error?: string } }
     /** Merges into the focused workspace's config and answers the new state. */
     'config.update': { input: Partial<WorkspaceConfig>; output: LaunchpadState }
     /** Build & run the focused workspace with its config. */
     run: { output: LaunchpadState }
-    /** Stop the focused workspace's run, or the one in the worktree at `path`. */
-    stop: { input: { path?: string }; output: LaunchpadState }
-    /** Shows the worktree at `path` in Orca, or its run's terminal. */
-    'worktree.show': { input: { path: string; terminal?: boolean }; output: { shown: boolean } }
-    /** Opens the last run's build log or crash report in Console. */
+    /** Stop the focused workspace's run, or the one identified by `key` / `path`. */
+    stop: { input: { path?: string; key?: string }; output: LaunchpadState }
+    /** Shows the worktree at `key` / `path` in Orca, or its run's terminal. */
+    'worktree.show': { input: { path: string; key?: string; terminal?: boolean }; output: { shown: boolean } }
+    /** Opens the last run's build log or crash report in Console (downloads remote logs first). */
     'log.open': { input: { kind: 'build' | 'crash' }; output: { opened: boolean } }
-    /** Create (or reuse) the "<worktree> iPhone" simulator from `baseUdid`'s model and OS, and
-     *  select it. */
+    /** Attaches the current (or requested) simulator/emulator/Android device to Orca's live Emulator pane. */
+    'preview.open': { input: { udid?: string }; output: { attached: boolean; message?: string } }
+    /** Saves remote connection settings (Bridge token / URL / SSH target) and retries connecting. */
+    'remote.configure': {
+      input: {
+        envId?: string
+        bridgeToken?: string
+        bridgeUrl?: string
+        sshTarget?: string
+        mode?: 'auto' | 'bridge' | 'ssh'
+      }
+      output: LaunchpadState
+    }
+    /** Re-probes the focused remote host and reloads its projects. */
+    'remote.retry': { output: LaunchpadState }
+    /** Create (or reuse) the "<worktree> iPhone" / "<worktree> Apple TV" simulator from `baseUdid`'s model and OS, and select it. */
     'simulator.createForWorktree': {
-      input: { baseUdid: string }
+      input: { baseUdid: string; osFamily?: AppleOsFamily }
       output: { state: LaunchpadState; device: Device }
     }
   }

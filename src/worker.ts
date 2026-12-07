@@ -1,14 +1,22 @@
-// Mobile Launchpad's worker: follows the focused workspace, keeps each workspace's run config, drives
-// the status bar item, and runs builds in an Orca terminal of that workspace.
-import { progressOf } from './progress'
-import { createHash } from 'node:crypto'
+// Mobile Launchpad's worker: follows the focused workspace (local or paired remote Orca host),
+// keeps each workspace's run config, drives the status bar item, optionally serves the Remote
+// Bridge Server on this host, and orchestrates builds + live Orca Emulator previews.
+import { createHash, randomBytes } from 'node:crypto'
 import { chmod, mkdir, readdir, readFile, realpath, rename, rm, utimes, writeFile } from 'node:fs/promises'
-import { exec, shellQuote } from './exec'
+import { basename, join } from 'node:path'
+import type { JsonValue, OrcaWorkerApi } from 'orca/worker'
 import { CLI_SCRIPT, parseRequest, type CliRequest } from './cli'
-import { join } from 'node:path'
-import type { OrcaWorkerApi } from 'orca/worker'
-import './protocol'
-import { createSimulator } from './platforms/ios'
+import { exec, shellQuote } from './exec'
+import {
+  activateRemoteWorkspace,
+  attachEmulator,
+  closeRemoteTerminal,
+  createRemoteTerminal,
+  findRemoteWorkspace,
+  focusRemoteTerminal,
+  listOrcaEmulatorDevices,
+  listRemoteTerminals
+} from './orca-cli'
 import {
   DEFAULT_CONFIGURATION,
   chooseDestination,
@@ -22,21 +30,35 @@ import {
   startRun,
   summarizeCrashFile
 } from './platforms'
-import { followCommand, isAlive, stopProcessGroup, workDir } from './platforms/runner'
+import { createSimulator } from './platforms/ios'
 import { extractBuildErrors, logTail } from './platforms/ios-parse'
+import { followCommand, isAlive, stopProcessGroup, workDir } from './platforms/runner'
+import { progressOf } from './progress'
+import './protocol'
+import { startBridgeServer, type BridgeServerHandle } from './remote/bridge-server'
+import { RemoteManager } from './remote/manager'
+import {
+  DEFAULT_BRIDGE_PORT,
+  parseHostOverrides,
+  type RemoteBackend,
+  type RemoteSettings
+} from './remote/types'
 import {
   isActive,
+  supportsEmulatorPreview,
+  workspaceKey,
   worktreeSimulatorName,
   type Destination,
   type Device,
   type LaunchpadState,
   type OtherRun,
+  type Platform,
   type ProjectRef,
+  type RemoteTransportKind,
   type RunPhase,
   type RunState,
   type WorkspaceConfig,
-  type WorkspaceInfo,
-  type Platform
+  type WorkspaceInfo
 } from './types'
 
 const STATUS_ITEM = 'run'
@@ -47,8 +69,9 @@ const DEFAULT_CONFIG: WorkspaceConfig = { configuration: 'Debug' }
 
 type Context = { workspaceId?: string; branch: string; displayName: string } | null
 
-/** Timers the worker owns; `deactivate` clears them so a disabled plugin leaves nothing running. */
+/** Timers and teardown hooks the worker owns; `deactivate` clears them cleanly. */
 const timers = new Set<ReturnType<typeof setInterval>>()
+const cleanups = new Set<() => void | Promise<void>>()
 
 function every(ms: number, fn: () => void): ReturnType<typeof setInterval> {
   const timer = setInterval(fn, ms)
@@ -63,58 +86,265 @@ function cancel(timer: ReturnType<typeof setInterval> | undefined): void {
   timers.delete(timer)
 }
 
-export function deactivate(): void {
+export async function deactivate(): Promise<void> {
   for (const timer of timers) clearInterval(timer)
   timers.clear()
+  const hooks = [...cleanups]
+  cleanups.clear()
+  await Promise.allSettled(hooks.map((fn) => fn()))
 }
 
 export default function activate(orca: OrcaWorkerApi): void {
   let focused: WorkspaceInfo | null = null
   let focusedProjects: ProjectRef[] = []
-  const runs = new Map<string, RunState>() // by workspace path
-  const runWorkspaces = new Map<string, WorkspaceInfo>() // the worktree each run belongs to
+  let focusedTransport: RemoteTransportKind | undefined
+  let focusedRemoteError: string | undefined
+
+  const runs = new Map<string, RunState>() // keyed by workspaceKey(workspace)
+  const runWorkspaces = new Map<string, WorkspaceInfo>()
   const pollers = new Map<string, ReturnType<typeof setInterval>>()
   const schemeCache = new Map<string, { schemes: string[]; appSchemes: string[] }>()
   let spinTimer: ReturnType<typeof setInterval> | undefined
   let spinFrame = 0
   let spinBackoff = 0
 
-  const configKey = (path: string) => `config:${path}`
-  const fileFor = async (path: string, kind: 'status' | 'build' | 'out') =>
-    join(await workDir(), `${kind}-${createHash('sha1').update(path).digest('hex').slice(0, 12)}.${kind === 'status' ? 'txt' : 'log'}`)
-  const buildTimeKey = (path: string) => `buildMs:${path}`
-  /** The device the latest run of the platform used, in any worktree. */
-  const lastDestinationKey = (platform: Platform) => `lastDestination:${platform}`
-  async function lastDestination(platform: Platform): Promise<Destination | undefined> {
-    const stored = (await orca.storage.get(lastDestinationKey(platform)).catch(() => null)) as Destination | null
+  // ── Settings & Remote Bridge Server ─────────────────────────────────────────────────────────
+
+  const hasSettings = () => orca.grantedCapabilities.includes('settings:own')
+  const SETTINGS_FALLBACK_KEY = 'settingsFallback'
+
+  async function readAllSettings(): Promise<Record<string, JsonValue>> {
+    let raw: Record<string, JsonValue> = {}
+    if (hasSettings()) {
+      raw = (await orca.settings.get().catch(() => ({}))) as Record<string, JsonValue>
+    } else {
+      const stored = await orca.storage.get(SETTINGS_FALLBACK_KEY).catch(() => null)
+      if (stored && typeof stored === 'object' && !Array.isArray(stored)) {
+        raw = stored as Record<string, JsonValue>
+      }
+    }
+    return raw
+  }
+
+  async function writeSetting(key: string, value: string | number | boolean): Promise<void> {
+    if (hasSettings()) {
+      await orca.settings.set(key, value)
+      return
+    }
+    const existing = await readAllSettings()
+    await orca.storage.set(SETTINGS_FALLBACK_KEY, toJson({ ...existing, [key]: value }))
+  }
+
+  async function readBridgeServerConfig(): Promise<{
+    enabled: boolean
+    bind: string
+    port: number
+    token: string
+  }> {
+    const s = await readAllSettings()
+    const envEnabled = process.env.MOBILE_LAUNCHPAD_BRIDGE_ENABLED
+    const enabled =
+      envEnabled === '1' || envEnabled === 'true'
+        ? true
+        : envEnabled === '0' || envEnabled === 'false'
+          ? false
+          : Boolean(s['bridge.server.enabled'])
+    const bind =
+      process.env.MOBILE_LAUNCHPAD_BRIDGE_BIND ||
+      (typeof s['bridge.server.bind'] === 'string' && s['bridge.server.bind'].trim()) ||
+      '0.0.0.0'
+    const envPort = Number(process.env.MOBILE_LAUNCHPAD_BRIDGE_PORT)
+    const rawPort = Number.isFinite(envPort) && envPort >= 0 ? envPort : Number(s['bridge.server.port'])
+    const port = Number.isFinite(rawPort) && rawPort >= 0 ? rawPort : DEFAULT_BRIDGE_PORT
+    const token =
+      process.env.MOBILE_LAUNCHPAD_BRIDGE_TOKEN ??
+      (typeof s['bridge.server.token'] === 'string' ? s['bridge.server.token'].trim() : '')
+    return { enabled, bind, port, token }
+  }
+
+  async function readRemoteSettings(): Promise<RemoteSettings> {
+    const s = await readAllSettings()
+    const envPort = Number(process.env.MOBILE_LAUNCHPAD_REMOTE_BRIDGE_PORT)
+    const rawPort = Number.isFinite(envPort) && envPort > 0 ? envPort : Number(s['remote.bridgePort'])
+    const bridgePort = Number.isFinite(rawPort) && rawPort > 0 ? rawPort : DEFAULT_BRIDGE_PORT
+    const bridgeToken =
+      process.env.MOBILE_LAUNCHPAD_REMOTE_BRIDGE_TOKEN ??
+      (typeof s['remote.bridgeToken'] === 'string' ? s['remote.bridgeToken'].trim() : '')
+    const envSshFallback = process.env.MOBILE_LAUNCHPAD_SSH_FALLBACK
+    const sshFallback =
+      envSshFallback === '0' || envSshFallback === 'false'
+        ? false
+        : envSshFallback === '1' || envSshFallback === 'true'
+          ? true
+          : s['remote.sshFallback'] !== false
+    const sshUser =
+      process.env.MOBILE_LAUNCHPAD_SSH_USER ??
+      (typeof s['remote.sshUser'] === 'string' ? s['remote.sshUser'].trim() : '')
+    const hosts =
+      process.env.MOBILE_LAUNCHPAD_REMOTE_HOSTS ??
+      (typeof s['remote.hosts'] === 'string' ? s['remote.hosts'] : '')
+    return { bridgePort, bridgeToken, sshFallback, sshUser, hosts }
+  }
+
+  let bridgeHandle: BridgeServerHandle | null = null
+  let bridgeSignature = ''
+  let bridgeError: string | undefined
+  let bridgeChain: Promise<void> = Promise.resolve()
+
+  function syncBridgeServer(): Promise<void> {
+    bridgeChain = bridgeChain
+      .then(async () => {
+        const cfg = await readBridgeServerConfig()
+        const sig = JSON.stringify(cfg)
+        if (!cfg.enabled) {
+          bridgeSignature = ''
+          bridgeError = undefined
+          if (bridgeHandle) {
+            const old = bridgeHandle
+            bridgeHandle = null
+            await old.close().catch(() => undefined)
+            orca.log('bridge server stopped')
+          }
+          return
+        }
+        if (bridgeHandle && bridgeSignature === sig) return
+        if (bridgeHandle) {
+          const old = bridgeHandle
+          bridgeHandle = null
+          await old.close().catch(() => undefined)
+        }
+        bridgeSignature = sig
+        bridgeError = undefined
+        try {
+          bridgeHandle = await startBridgeServer({
+            bind: cfg.bind,
+            port: cfg.port,
+            token: cfg.token,
+            log: (msg) => orca.log(msg)
+          })
+        } catch (e) {
+          bridgeError = (e as Error).message
+          orca.log(`bridge server failed: ${bridgeError}`)
+        }
+      })
+      .catch((e) => orca.log(`syncBridgeServer: ${(e as Error).message}`))
+    return bridgeChain
+  }
+
+  const remoteManager = new RemoteManager(readRemoteSettings)
+
+  if (hasSettings()) {
+    const sub = orca.settings.onDidChange(({ key }) => {
+      if (key.startsWith('bridge.server.')) {
+        void syncBridgeServer()
+      } else if (key.startsWith('remote.')) {
+        void remoteManager.invalidate().then(() => {
+          if (focused?.environment) return reloadFocusedRemote()
+        })
+      }
+    })
+    cleanups.add(() => sub.dispose())
+  }
+  cleanups.add(async () => {
+    if (bridgeHandle) {
+      const old = bridgeHandle
+      bridgeHandle = null
+      await old.close().catch(() => undefined)
+    }
+    await remoteManager.invalidate()
+  })
+
+  async function enableBridgeServer(opts: { token?: string; port?: number; bind?: string } = {}): Promise<string> {
+    const current = await readBridgeServerConfig()
+    const token = opts.token?.trim() || current.token || randomBytes(24).toString('base64url')
+    const port = opts.port && opts.port > 0 ? opts.port : current.port || DEFAULT_BRIDGE_PORT
+    const bind = opts.bind?.trim() || current.bind || '0.0.0.0'
+    await writeSetting('bridge.server.bind', bind)
+    await writeSetting('bridge.server.port', port)
+    await writeSetting('bridge.server.token', token)
+    await writeSetting('bridge.server.enabled', true)
+    await syncBridgeServer()
+    if (bridgeError) throw new Error(bridgeError)
+    return `Remote Bridge Server listening on ${bridgeHandle?.address ?? `http://${bind}:${port}`}\nToken: ${token}\nPaste this token into Mobile Launchpad's Remote Bridge Token setting on your desktop Orca.`
+  }
+
+  async function disableBridgeServer(): Promise<string> {
+    await writeSetting('bridge.server.enabled', false)
+    await syncBridgeServer()
+    return 'Remote Bridge Server disabled.'
+  }
+
+  async function bridgeStatusText(showToken = false): Promise<string> {
+    const cfg = await readBridgeServerConfig()
+    if (!cfg.enabled) return 'Remote Bridge Server is disabled. Run `launchpad bridge enable` or enable it in Mobile Launchpad settings.'
+    if (bridgeError) return `Remote Bridge Server error: ${bridgeError}`
+    if (!bridgeHandle) return 'Remote Bridge Server is starting…'
+    const tokenPreview = cfg.token
+      ? showToken
+        ? cfg.token
+        : `${cfg.token.slice(0, 6)}…${cfg.token.slice(-4)}`
+      : '(none — loopback only)'
+    return `Remote Bridge Server listening on ${bridgeHandle.address}\nToken: ${tokenPreview}`
+  }
+
+  // ── Per-workspace storage & helpers ─────────────────────────────────────────────────────────
+
+  const keyOf = (ws: Pick<WorkspaceInfo, 'path' | 'environment'>) => workspaceKey(ws)
+  const configKey = (key: string) => `config:${key}`
+  const fileFor = async (key: string, kind: 'status' | 'build' | 'out') =>
+    join(await workDir(), `${kind}-${createHash('sha1').update(key).digest('hex').slice(0, 12)}.${kind === 'status' ? 'txt' : 'log'}`)
+  const buildTimeKey = (key: string) => `buildMs:${key}`
+  /** The device the latest run of the platform used, isolated per host (local vs paired environment). */
+  const lastDestinationKey = (platform: Platform, envId?: string) =>
+    envId ? `lastDestination:${envId}:${platform}` : `lastDestination:${platform}`
+
+  async function lastDestination(platform: Platform, envId?: string): Promise<Destination | undefined> {
+    const stored = (await orca.storage.get(lastDestinationKey(platform, envId)).catch(() => null)) as Destination | null
     return stored?.platform === platform ? stored : undefined
   }
 
-  async function readConfig(path: string): Promise<WorkspaceConfig> {
-    const stored = await orca.storage.get(configKey(path))
+  async function readConfig(key: string): Promise<WorkspaceConfig> {
+    const stored = await orca.storage.get(configKey(key))
     return { ...DEFAULT_CONFIG, ...((stored as WorkspaceConfig | null) ?? {}) }
   }
 
-  async function writeConfig(path: string, patch: Partial<WorkspaceConfig>): Promise<WorkspaceConfig> {
-    const next = { ...(await readConfig(path)), ...patch }
+  async function writeConfig(key: string, patch: Partial<WorkspaceConfig>): Promise<WorkspaceConfig> {
+    const next = { ...(await readConfig(key)), ...patch }
     // Storage takes JSON only: drop the keys a patch cleared with `undefined`.
     const json = JSON.parse(JSON.stringify(next)) as WorkspaceConfig
-    await orca.storage.set(configKey(path), json)
+    await orca.storage.set(configKey(key), json)
     return json
   }
 
-  /** Maps Orca's focused-workspace context to the workspace's path. */
+  /** Finds a run key from a caller-provided key or workspace path. */
+  function resolveRunKey(keyOrPath?: string): string | undefined {
+    if (!keyOrPath) return focused ? keyOf(focused) : undefined
+    if (runs.has(keyOrPath) || runWorkspaces.has(keyOrPath)) return keyOrPath
+    for (const [k, ws] of runWorkspaces) {
+      if (ws.path === keyOrPath) return k
+    }
+    return keyOrPath
+  }
+
+  /** Maps Orca's focused-workspace context to the workspace (local or paired remote environment). */
   async function resolveWorkspace(context: Context): Promise<WorkspaceInfo | null> {
     if (!context?.workspaceId) return null
     const { workspaces } = await orca.host.call('workspace.list')
     const row =
       workspaces.find((w) => w.id === context.workspaceId) ??
       workspaces.find((w) => context.workspaceId!.endsWith(w.id) || w.id.endsWith(context.workspaceId!))
-    if (!row) {
-      orca.log(`workspace ${context.workspaceId} not found in workspace.list`)
+    if (row) {
+      return { id: context.workspaceId, name: context.displayName || row.name, branch: context.branch, path: row.path }
+    }
+    const remote = await findRemoteWorkspace(context.workspaceId, context.displayName, context.branch).catch((e) => {
+      orca.log(`findRemoteWorkspace: ${(e as Error).message}`)
+      return null
+    })
+    if (!remote) {
+      orca.log(`workspace ${context.workspaceId} not found in workspace.list or paired environments`)
       return null
     }
-    return { id: context.workspaceId, name: context.displayName || row.name, branch: context.branch, path: row.path }
+    return remote
   }
 
   const canNavigate = () => orca.grantedCapabilities.includes('workspace:write')
@@ -124,10 +354,11 @@ export default function activate(orca: OrcaWorkerApi): void {
    *  from the last few minutes. */
   function otherRuns(): OtherRun[] {
     const now = Date.now()
+    const focusedKey = focused ? keyOf(focused) : undefined
     const out: OtherRun[] = []
-    for (const [path, run] of runs) {
-      const workspace = runWorkspaces.get(path)
-      if (!workspace || path === focused?.path) continue
+    for (const [key, run] of runs) {
+      const workspace = runWorkspaces.get(key)
+      if (!workspace || key === focusedKey) continue
       const recentBadEnd = (run.phase === 'failed' || run.phase === 'crashed') && now - (run.finishedAt ?? 0) < RECENT_MS
       if (isActive(run.phase) || run.phase === 'running' || recentBadEnd) out.push({ workspace, run })
     }
@@ -145,17 +376,20 @@ export default function activate(orca: OrcaWorkerApi): void {
         canNavigate: canNavigate()
       })
     }
-    let config = await readConfig(focused.path)
+    const key = keyOf(focused)
+    let config = await readConfig(key)
     if (!config.project || !focusedProjects.some((p) => p.path === config.project)) {
-      if (focusedProjects[0]) config = await writeConfig(focused.path, { project: focusedProjects[0].path, scheme: undefined })
+      if (focusedProjects[0]) config = await writeConfig(key, { project: focusedProjects[0].path, scheme: undefined })
     }
     return toJson({
       workspace: focused,
       projects: focusedProjects,
       config,
-      run: runs.get(focused.path) ?? { phase: 'idle' },
+      run: runs.get(key) ?? { phase: 'idle' },
       otherRuns: otherRuns(),
-      canNavigate: canNavigate()
+      canNavigate: canNavigate(),
+      ...(focusedTransport ? { transport: focusedTransport } : {}),
+      ...(focusedRemoteError ? { remoteError: focusedRemoteError } : {})
     })
   }
 
@@ -170,8 +404,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     return s
   }
 
-  /** Spins the status bar item while the focused workspace builds. */
-  function animateStatusBar(s: LaunchpadState): void {
+  /** Spins the status bar item while any workspace builds. */
+  function animateStatusBar(_s: LaunchpadState): void {
     const active = [...runs.values()].some((r) => isActive(r.phase))
     if (active && !spinTimer) {
       spinTimer = every(SPIN_MS, () => {
@@ -189,7 +423,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   }
 
-  /** Orca refuses status bar text over 64 characters: shorten the middle (the device name). */
+  /** Orca refuses status bar text over 64 characters: shorten the end. */
   function fitStatusText(text: string): string {
     const MAX = 64
     if (text.length <= MAX) return text
@@ -198,21 +432,26 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   async function updateStatusBar(s: LaunchpadState): Promise<void> {
     const elsewhere = s.otherRuns.filter((o) => isActive(o.run.phase)).length
-    // Short: it is appended to the focused worktree's own text.
     const elsewhereText = elsewhere ? `${SPINNER[spinFrame]} +${elsewhere} elsewhere` : ''
     if (!s.workspace || s.projects.length === 0) {
-      // Nothing to run here, but keep showing builds that go on in other worktrees.
       await orca.host.call(
         'statusBar.update',
         elsewhere
-          ? { id: STATUS_ITEM, visible: true, text: `${SPINNER[spinFrame]} ${elsewhere} building elsewhere`, icon: 'hammer', tone: 'accent', tooltip: s.otherRuns.map((o) => `${o.run.scheme} · ${o.workspace.name}`).join('\n') }
+          ? {
+              id: STATUS_ITEM,
+              visible: true,
+              text: fitStatusText(`${SPINNER[spinFrame]} ${elsewhere} building elsewhere`),
+              icon: 'hammer',
+              tone: 'accent',
+              tooltip: s.otherRuns.map((o) => `${o.run.scheme} · ${o.workspace.name}`).join('\n')
+            }
           : { id: STATUS_ITEM, visible: false }
       )
       return
     }
-    // "Alex’s iPhone 18 Pro" → "iPhone 18 Pro": the owner's name costs status bar room.
     const target = (s.config.destination?.name ?? 'choose a destination').replace(/^.*?[’']s\s+/, '')
     const scheme = s.config.scheme ?? s.projects[0]?.label.split('/').pop()?.replace(/\.\w+$/, '')
+    const hostSuffix = s.workspace.environment ? ` [${s.workspace.environment.name}]` : ''
     const run = s.run
     const labels: Partial<Record<RunPhase, string>> = {
       preparing: 'Preparing',
@@ -220,23 +459,88 @@ export default function activate(orca: OrcaWorkerApi): void {
       installing: 'Installing',
       launching: 'Launching'
     }
-    let item: { text: string; icon: 'rocket' | 'hammer' | 'play' | 'error' | 'stop'; tone: 'neutral' | 'accent' | 'success' | 'danger'; tooltip: string }
+    let item: {
+      text: string
+      icon: 'rocket' | 'hammer' | 'play' | 'error' | 'stop'
+      tone: 'neutral' | 'accent' | 'success' | 'danger'
+      tooltip: string
+    }
     if (isActive(run.phase)) {
-      item = { text: `${SPINNER[spinFrame]} ${labels[run.phase]} ${progressOf(run, Date.now())}% · ${target}`, icon: 'hammer', tone: 'accent', tooltip: `${run.scheme} → ${target}. Click to restart.` }
+      item = {
+        text: `${SPINNER[spinFrame]} ${labels[run.phase]} ${progressOf(run, Date.now())}% · ${target}`,
+        icon: 'hammer',
+        tone: 'accent',
+        tooltip: `${run.scheme} → ${target}${hostSuffix}. Click to restart.`
+      }
     } else if (run.phase === 'running') {
-      item = { text: `${run.scheme} · ${target}`, icon: 'play', tone: 'success', tooltip: `Running on ${target}. Click to rebuild and relaunch.` }
+      item = {
+        text: `${run.scheme} · ${target}`,
+        icon: 'play',
+        tone: 'success',
+        tooltip: `Running on ${target}${hostSuffix}. Click to rebuild and relaunch.`
+      }
     } else if (run.phase === 'failed') {
-      item = { text: `Failed · ${target}`, icon: 'error', tone: 'danger', tooltip: `${run.message ?? 'Build failed'}. Click to retry.` }
+      item = {
+        text: `Failed · ${target}`,
+        icon: 'error',
+        tone: 'danger',
+        tooltip: `${run.message ?? 'Build failed'}${hostSuffix}. Click to retry.`
+      }
     } else if (run.phase === 'crashed') {
-      item = { text: `Crashed · ${target}`, icon: 'error', tone: 'danger', tooltip: `${run.scheme} crashed: ${run.crashTitle ?? 'see the crash report'}. Click to relaunch.` }
+      item = {
+        text: `Crashed · ${target}`,
+        icon: 'error',
+        tone: 'danger',
+        tooltip: `${run.scheme} crashed: ${run.crashTitle ?? 'see the crash report'}${hostSuffix}. Click to relaunch.`
+      }
     } else {
-      item = { text: `${scheme ?? 'Run'} · ${target}`, icon: 'rocket', tone: 'neutral', tooltip: `Build & Run ${s.workspace.name} on ${target}` }
+      item = {
+        text: `${scheme ?? 'Run'} · ${target}`,
+        icon: 'rocket',
+        tone: 'neutral',
+        tooltip: `Build & Run ${s.workspace.name} on ${target}${hostSuffix}`
+      }
     }
     if (elsewhereText) {
       item.text = `${item.text}  ·  ${elsewhereText}`
       item.tooltip = `${item.tooltip}\nAlso: ${s.otherRuns.map((o) => `${o.run.scheme} · ${o.workspace.name}`).join(', ')}`
     }
     await orca.host.call('statusBar.update', { id: STATUS_ITEM, visible: true, ...item, text: fitStatusText(item.text) })
+  }
+
+  // ── Host-aware operations (local vs remote) ─────────────────────────────────────────────────
+
+  async function loadFocusedProjects(workspace: WorkspaceInfo | null): Promise<void> {
+    if (!workspace) {
+      focusedProjects = []
+      focusedTransport = undefined
+      focusedRemoteError = undefined
+      return
+    }
+    if (!workspace.environment) {
+      focusedTransport = 'local'
+      focusedRemoteError = undefined
+      focusedProjects = await findProjects(workspace.path)
+      return
+    }
+    try {
+      const backend = await remoteManager.resolve(workspace.environment)
+      focusedTransport = backend.kind
+      focusedRemoteError = undefined
+      focusedProjects = await backend.findProjects(workspace.path)
+    } catch (e) {
+      focusedTransport = undefined
+      focusedRemoteError = (e as Error).message
+      focusedProjects = []
+    }
+  }
+
+  async function reloadFocusedRemote(): Promise<LaunchpadState> {
+    if (focused?.environment) {
+      await remoteManager.invalidate(focused.environment.id)
+      await loadFocusedProjects(focused)
+    }
+    return publish()
   }
 
   // Focus changes are serialized: the first workspace.changed and a panel's state.get arrive
@@ -252,10 +556,12 @@ export default function activate(orca: OrcaWorkerApi): void {
       orca.log(`resolveWorkspace: ${(e as Error).message}`)
       return null
     })
-    if (next?.path !== focused?.path) {
-      focusedProjects = next ? await findProjects(next.path) : []
+    const prevKey = focused ? keyOf(focused) : undefined
+    const nextKey = next ? keyOf(next) : undefined
+    if (nextKey !== prevKey || (next?.environment && focusedRemoteError)) {
+      await loadFocusedProjects(next)
     }
-    focused = next // name and branch may change while the path stays
+    focused = next // name and branch may change while the key stays
     await publish()
   }
 
@@ -265,63 +571,121 @@ export default function activate(orca: OrcaWorkerApi): void {
     return focused
   }
 
-  async function schemesFor(project: string, refresh = false): Promise<{ schemes: string[]; appSchemes: string[] }> {
-    if (!refresh && schemeCache.has(project)) return schemeCache.get(project)!
-    const entry = await listTargets(platformOf(project), project)
-    schemeCache.set(project, entry)
+  async function schemesFor(
+    workspace: WorkspaceInfo,
+    project: string,
+    refresh = false
+  ): Promise<{ schemes: string[]; appSchemes: string[] }> {
+    const cacheKey = `${workspace.environment?.id ?? 'local'}:${project}`
+    if (!refresh && schemeCache.has(cacheKey)) return schemeCache.get(cacheKey)!
+    const platform = platformOf(project)
+    const entry = workspace.environment
+      ? await (await remoteManager.resolve(workspace.environment)).listTargets(platform, project)
+      : await listTargets(platform, project)
+    schemeCache.set(cacheKey, entry)
     return entry
   }
 
-  function setRun(path: string, run: RunState): void {
-    runs.set(path, toJson(run))
-    if (!isActive(run.phase) && run.phase !== 'running') stopPolling(path)
+  async function configurationsFor(
+    workspace: WorkspaceInfo,
+    platform: Platform,
+    project: string,
+    target?: string
+  ): Promise<string[]> {
+    if (workspace.environment) {
+      const backend = await remoteManager.resolve(workspace.environment)
+      return backend.listConfigurations(platform, project, target)
+    }
+    return listConfigurations(platform, project, target)
+  }
+
+  async function devicesFor(workspace: WorkspaceInfo | null): Promise<{ devices: Device[]; error?: string }> {
+    if (!workspace?.environment) return listDevices()
+    try {
+      const backend = await remoteManager.resolve(workspace.environment)
+      return await backend.listDevices()
+    } catch (e) {
+      const remoteErr = (e as Error).message
+      // Even before Bridge/SSH is configured, Orca's paired channel can show available emulators/simulators.
+      const fallback = await listOrcaEmulatorDevices(workspace.environment.id).catch(() => [] as Device[])
+      return { devices: fallback, error: remoteErr }
+    }
+  }
+
+  function setRun(key: string, run: RunState): void {
+    runs.set(key, toJson(run))
+    if (!isActive(run.phase) && run.phase !== 'running') stopPolling(key)
     saveRuns()
-    settleWaiters(path, run)
+    settleWaiters(key, run)
   }
 
   // Runs outlive the worker (a reinstall, a reload): keep them in storage to pick them up again.
   const RUNS_KEY = 'runs'
   let saving: Promise<unknown> = Promise.resolve()
   function saveRuns(): void {
-    const entries = [...runs].flatMap(([path, run]) => {
-      const workspace = runWorkspaces.get(path)
-      return workspace ? [{ path, run, workspace }] : []
+    const entries = [...runs].flatMap(([key, run]) => {
+      const workspace = runWorkspaces.get(key)
+      return workspace ? [{ path: key, run, workspace }] : []
     })
     saving = saving.then(() => orca.storage.set(RUNS_KEY, toJson(entries))).catch((e) => orca.log(`save runs: ${(e as Error).message}`))
   }
 
   /** Brings back the runs of an earlier worker: those still alive resume, the rest get their last phase. */
   async function restoreRuns(): Promise<void> {
-    const stored = (await orca.storage.get(RUNS_KEY).catch(() => null)) as { path: string; run: RunState; workspace: WorkspaceInfo }[] | null
-    for (const { path, run: saved, workspace } of stored ?? []) {
-      if (runs.has(path)) continue
-      // Runs saved before 0.7.2 lack their platform: the worktree's chosen project tells it.
-      const project = saved.platform ? undefined : (await readConfig(path)).project
+    const stored = (await orca.storage.get(RUNS_KEY).catch(() => null)) as
+      | { path: string; run: RunState; workspace: WorkspaceInfo }[]
+      | null
+    for (const { run: saved, workspace } of stored ?? []) {
+      const key = keyOf(workspace)
+      if (runs.has(key)) continue
+      const project = saved.platform ? undefined : (await readConfig(key)).project
       const run: RunState = project ? { ...saved, platform: platformOf(project) } : saved
-      runWorkspaces.set(path, workspace)
-      const statusFile = await fileFor(path, 'status')
+      runWorkspaces.set(key, workspace)
       const ongoing = isActive(run.phase) || run.phase === 'running'
+      if (workspace.environment) {
+        if (ongoing && run.pid && run.statusPath) {
+          try {
+            const backend = await remoteManager.resolve(workspace.environment)
+            const poll = await backend.pollRun({ pid: run.pid, statusFile: run.statusPath, logPath: run.logPath })
+            if (poll.alive) {
+              runs.set(key, run)
+              startRemotePolling(workspace, run.statusPath, backend)
+              continue
+            }
+            const word = poll.rawStatus.split(':')[0] as RunPhase
+            const ended = ['failed', 'exited', 'crashed', 'stopped'].includes(word) ? word : 'stopped'
+            runs.set(key, { ...run, phase: ended, finishedAt: run.finishedAt ?? Date.now() })
+            continue
+          } catch {
+            runs.set(key, { ...run, phase: 'stopped', finishedAt: run.finishedAt ?? Date.now() })
+            continue
+          }
+        }
+        runs.set(key, ongoing ? { ...run, phase: 'stopped', finishedAt: run.finishedAt ?? Date.now() } : run)
+        continue
+      }
+
+      const statusFile = run.statusPath ?? (await fileFor(key, 'status'))
       if (ongoing && run.pid && isAlive(run.pid)) {
-        runs.set(path, run)
+        runs.set(key, run)
         startPolling(workspace, statusFile)
         continue
       }
       if (ongoing) {
-        // It ended while no worker watched: its status file says how.
         const raw = (await readFile(statusFile, 'utf8').catch(() => '')).trim()
         const word = raw.split(':')[0] as RunPhase
         const ended = ['failed', 'exited', 'crashed', 'stopped'].includes(word) ? word : 'stopped'
-        runs.set(path, { ...run, phase: ended, finishedAt: run.finishedAt ?? Date.now() })
+        runs.set(key, { ...run, phase: ended, finishedAt: run.finishedAt ?? Date.now() })
       } else {
-        runs.set(path, run)
+        runs.set(key, run)
       }
     }
     saveRuns()
   }
 
-  function stopPolling(path: string): void {
-    cancel(pollers.get(path))
-    pollers.delete(path)
+  function stopPolling(key: string): void {
+    cancel(pollers.get(key))
+    pollers.delete(key)
   }
 
   /** What the panel shows after a failed build: the errors and the end of the log. */
@@ -341,19 +705,53 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   }
 
+  async function applyPhaseUpdate(
+    workspace: WorkspaceInfo,
+    run: RunState,
+    raw: string,
+    extra: Partial<RunState>
+  ): Promise<void> {
+    const key = keyOf(workspace)
+    const [word, ...rest] = raw.split(':')
+    const phase = word as RunPhase
+    const detail = rest.join(':') || undefined
+    const now = Date.now()
+    const finished = phase === 'failed' || phase === 'exited' || phase === 'stopped' || phase === 'crashed'
+    if (run.phase === 'building' && phase !== 'building' && phase !== 'failed' && run.phaseStartedAt) {
+      await orca.storage.set(buildTimeKey(key), now - run.phaseStartedAt)
+    }
+    setRun(key, {
+      ...run,
+      phase,
+      message: phase === 'crashed' ? undefined : detail,
+      phaseStartedAt: now,
+      finishedAt: finished ? now : undefined,
+      ...extra
+    })
+    if (phase === 'failed') {
+      void notify(`${run.scheme}: ${detail ?? 'failed'}`, workspace.name)
+    } else if (phase === 'crashed') {
+      void notify(`${run.scheme} crashed: ${extra.crashTitle ?? 'see the crash report'}`, workspace.name)
+    } else if (phase === 'running') {
+      void notify(`${run.scheme} is running on ${run.destinationName}`, workspace.name)
+    }
+    await publish()
+  }
+
   function startPolling(workspace: WorkspaceInfo, statusFile: string): void {
-    stopPolling(workspace.path)
+    const key = keyOf(workspace)
+    stopPolling(key)
     let ticks = 0
     let last = ''
     const timer = every(POLL_MS, async () => {
       ticks++
-      const run = runs.get(workspace.path)
-      if (!run) return stopPolling(workspace.path)
+      const run = runs.get(key)
+      if (!run) return stopPolling(key)
       const raw = (await readFile(statusFile, 'utf8').catch(() => '')).trim()
       // A runner killed outside Mobile Launchpad (say SIGKILL) never writes its last phase.
       if (ticks % 3 === 0 && run.pid && !isAlive(run.pid) && raw === last) {
         if (isActive(run.phase) || run.phase === 'running') {
-          setRun(workspace.path, { ...run, phase: 'stopped', finishedAt: Date.now() })
+          setRun(key, { ...run, phase: 'stopped', finishedAt: Date.now() })
           await publish()
         }
         return
@@ -363,32 +761,73 @@ export default function activate(orca: OrcaWorkerApi): void {
       const [word, ...rest] = raw.split(':')
       const phase = word as RunPhase
       const detail = rest.join(':') || undefined
-      const now = Date.now()
-      const finished = phase === 'failed' || phase === 'exited' || phase === 'stopped' || phase === 'crashed'
-      if (run.phase === 'building' && phase !== 'building' && phase !== 'failed' && run.phaseStartedAt) {
-        await orca.storage.set(buildTimeKey(workspace.path), now - run.phaseStartedAt)
-      }
       let extra: Partial<RunState> = {}
       if (phase === 'failed' && run.logPath) extra = await failureDetails(run.logPath)
       if (phase === 'crashed' && detail) extra = await crashDetails(detail)
-      setRun(workspace.path, {
-        ...run,
-        phase,
-        message: phase === 'crashed' ? undefined : detail,
-        phaseStartedAt: now,
-        finishedAt: finished ? now : undefined,
-        ...extra
-      })
-      if (phase === 'failed') {
-        void notify(`${run.scheme}: ${detail ?? 'failed'}`, workspace.name)
-      } else if (phase === 'crashed') {
-        void notify(`${run.scheme} crashed: ${extra.crashTitle ?? 'see the crash report'}`, workspace.name)
-      } else if (phase === 'running') {
-        void notify(`${run.scheme} is running on ${run.destinationName}`, workspace.name)
-      }
-      await publish()
+      await applyPhaseUpdate(workspace, run, raw, extra)
     })
-    pollers.set(workspace.path, timer)
+    pollers.set(key, timer)
+  }
+
+  function startRemotePolling(workspace: WorkspaceInfo, statusFile: string, initialBackend: RemoteBackend): void {
+    const key = keyOf(workspace)
+    stopPolling(key)
+    let backend = initialBackend
+    let ticks = 0
+    let last = ''
+    let busy = false
+    let consecutiveErrors = 0
+
+    const timer = every(POLL_MS, async () => {
+      if (busy) return
+      busy = true
+      try {
+        ticks++
+        const run = runs.get(key)
+        if (!run) {
+          stopPolling(key)
+          return
+        }
+        let poll
+        try {
+          poll = await backend.pollRun({
+            pid: run.pid,
+            statusFile,
+            logPath: run.logPath,
+            lastRaw: last
+          })
+          consecutiveErrors = 0
+        } catch (e) {
+          consecutiveErrors++
+          if (consecutiveErrors === 5 && workspace.environment) {
+            orca.log(`remote poll error on ${workspace.environment.name}: ${(e as Error).message}`)
+            backend = await remoteManager.resolve(workspace.environment, true).catch(() => backend)
+          }
+          return
+        }
+
+        const raw = poll.rawStatus.trim()
+        if (ticks % 3 === 0 && run.pid && !poll.alive && raw === last) {
+          if (isActive(run.phase) || run.phase === 'running') {
+            setRun(key, { ...run, phase: 'stopped', finishedAt: Date.now() })
+            await publish()
+          }
+          return
+        }
+        if (!raw || raw === last) return
+        last = raw
+        const extra: Partial<RunState> = {}
+        if (poll.errors) extra.errors = poll.errors
+        if (poll.logTail) extra.logTail = poll.logTail
+        if (poll.crashPath) extra.crashPath = poll.crashPath
+        if (poll.crashTitle) extra.crashTitle = poll.crashTitle
+        if (poll.crashSummary) extra.crashSummary = poll.crashSummary
+        await applyPhaseUpdate(workspace, run, raw, extra)
+      } finally {
+        busy = false
+      }
+    })
+    pollers.set(key, timer)
   }
 
   async function notify(body: string, title: string): Promise<void> {
@@ -396,19 +835,48 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
 
   /** Ends a worktree's run (its whole process group) and closes the terminal that follows it. */
-  async function endRun(path: string): Promise<void> {
-    const run = runs.get(path)
-    if (run?.pid) stopProcessGroup(run.pid)
+  async function endRun(key: string): Promise<void> {
+    const run = runs.get(key)
+    const workspace = runWorkspaces.get(key)
+    if (run?.pid) {
+      if (workspace?.environment) {
+        const backend = await remoteManager.resolve(workspace.environment).catch(() => null)
+        await backend?.stopRun(run.pid).catch(() => undefined)
+      } else {
+        stopProcessGroup(run.pid)
+      }
+    }
     if (run?.terminalId) {
-      await orca.host.call('terminal.close', { terminalId: run.terminalId }).catch(() => undefined)
+      if (workspace?.environment) {
+        await closeRemoteTerminal(workspace.environment.id, run.terminalId).catch(() => undefined)
+      } else {
+        await orca.host.call('terminal.close', { terminalId: run.terminalId }).catch(() => undefined)
+      }
     }
   }
 
   /** A terminal in the run's worktree that follows its output; made again if it was closed. */
-  async function showRunTerminal(path: string): Promise<boolean> {
-    const run = runs.get(path)
-    const workspace = runWorkspaces.get(path)
+  async function showRunTerminal(key: string): Promise<boolean> {
+    const run = runs.get(key)
+    const workspace = runWorkspaces.get(key)
     if (!run?.outPath || !workspace) return false
+
+    if (workspace.environment) {
+      const envId = workspace.environment.id
+      const open = run.terminalId
+        ? await listRemoteTerminals(envId, workspace.id)
+            .then((ids) => ids.includes(run.terminalId!))
+            .catch(() => false)
+        : false
+      let terminalId = run.terminalId
+      if (!open) {
+        const cmd = `tail -n +1 -f ${shellQuote(run.outPath)}`
+        terminalId = (await createRemoteTerminal(envId, workspace.id, `▶ ${run.scheme}`, cmd)).terminalId
+        setRun(key, { ...run, terminalId })
+      }
+      return focusRemoteTerminal(envId, terminalId!)
+    }
+
     const open = run.terminalId
       ? await orca.host
           .call('terminal.list', { workspaceId: workspace.id })
@@ -424,7 +892,7 @@ export default function activate(orca: OrcaWorkerApi): void {
           command: await followCommand(run.outPath, run.pid ?? 0)
         })
       ).terminalId
-      setRun(path, { ...run, terminalId })
+      setRun(key, { ...run, terminalId })
     }
     return (await orca.host.call('terminal.focus', { terminalId: terminalId! })).focused
   }
@@ -433,10 +901,10 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   /** Makes `project` the worktree's project; scheme, variant and destination start over when the
    *  platform changes. */
-  async function switchProject(path: string, project: ProjectRef): Promise<WorkspaceConfig> {
-    const current = await readConfig(path)
+  async function switchProject(key: string, project: ProjectRef): Promise<WorkspaceConfig> {
+    const current = await readConfig(key)
     const samePlatform = platformOf(current.project) === project.platform && !!current.project
-    return writeConfig(path, {
+    return writeConfig(key, {
       project: project.path,
       scheme: undefined,
       ...(samePlatform ? {} : { configuration: DEFAULT_CONFIGURATION[project.platform], destination: undefined })
@@ -446,45 +914,63 @@ export default function activate(orca: OrcaWorkerApi): void {
   /** The config a worktree runs with: its saved one, its first project, and the scheme and
    *  destination picked automatically when none is chosen; `overrides` are saved as well. */
   async function runConfig(workspace: WorkspaceInfo, projects: ProjectRef[], overrides: Overrides = {}): Promise<WorkspaceConfig> {
-    let config = await readConfig(workspace.path)
+    const key = keyOf(workspace)
+    let config = await readConfig(key)
     if (overrides.platform) {
       const wanted = projects.find((p) => p.platform === overrides.platform)
       if (!wanted) throw Object.assign(new Error(`No ${overrides.platform === 'ios' ? 'iOS' : 'Android'} project in this worktree`), { code: 'action_failed' })
-      if (platformOf(config.project, projects) !== overrides.platform) config = await switchProject(workspace.path, wanted)
+      if (platformOf(config.project, projects) !== overrides.platform) config = await switchProject(key, wanted)
     }
     if (!config.project || !projects.some((p) => p.path === config.project)) {
       if (!projects[0]) throw Object.assign(new Error('No iOS or Android project found in this worktree'), { code: 'action_failed' })
-      config = await switchProject(workspace.path, projects[0])
+      config = await switchProject(key, projects[0])
     }
     const platform = platformOf(config.project, projects)
     const patch: Partial<WorkspaceConfig> = {}
     if (overrides.scheme) patch.scheme = overrides.scheme
     if (overrides.configuration) patch.configuration = overrides.configuration
     if (overrides.destination) patch.destination = pickDestination(overrides.destination)
-    if (Object.keys(patch).length) config = await writeConfig(workspace.path, patch)
+    if (Object.keys(patch).length) config = await writeConfig(key, patch)
     if (!config.scheme) {
-      const scheme = defaultTarget(platform, config.project!, await schemesFor(config.project!))
+      const scheme = defaultTarget(platform, config.project!, await schemesFor(workspace, config.project!))
       if (!scheme) {
         throw Object.assign(new Error(platform === 'android' ? 'The Gradle build has no app module' : 'The project has no shared schemes'), { code: 'action_failed' })
       }
-      config = await writeConfig(workspace.path, { scheme })
+      config = await writeConfig(key, { scheme })
     }
     // A variant or destination from the other platform (or another build) does not apply.
-    const configurations = await listConfigurations(platform, config.project!, config.scheme)
+    const configurations = await configurationsFor(workspace, platform, config.project!, config.scheme)
     if (!configurations.includes(config.configuration)) {
-      config = await writeConfig(workspace.path, { configuration: configurations.includes(DEFAULT_CONFIGURATION[platform]) ? DEFAULT_CONFIGURATION[platform] : configurations[0]! })
+      config = await writeConfig(key, {
+        configuration: configurations.includes(DEFAULT_CONFIGURATION[platform]) ? DEFAULT_CONFIGURATION[platform] : configurations[0]!
+      })
     }
     // A destination asked for now is used as is; otherwise the worktree's own one while it is
-    // available, then the last device run on, then the first sensible one.
+    // available, then the last device run on (on that host), then the first sensible one.
     if (!overrides.destination) {
-      const { devices } = await listDevices()
+      const { devices } = await devicesFor(workspace)
       const saved = config.destination?.platform === platform ? config.destination : undefined
-      const device = chooseDestination(platform, devices, workspace.name, saved, await lastDestination(platform))
+      const device = chooseDestination(
+        platform,
+        devices,
+        workspace.name,
+        saved,
+        await lastDestination(platform, workspace.environment?.id),
+        config.scheme
+      )
       if (device) {
-        if (device.udid !== saved?.udid || device.name !== saved.name) config = await writeConfig(workspace.path, { destination: pickDestination(device) })
+        if (device.udid !== saved?.udid || device.name !== saved.name || device.osFamily !== saved.osFamily) {
+          config = await writeConfig(key, { destination: pickDestination(device) })
+        }
       } else if (!saved) {
-        // Nothing listed (the tools may have failed): a saved destination still gets its try.
-        throw Object.assign(new Error(platform === 'android' ? 'No Android emulators or phones (create an AVD in Android Studio)' : 'No simulators or devices available'), { code: 'action_failed' })
+        throw Object.assign(
+          new Error(
+            platform === 'android'
+              ? 'No Android emulators or phones (create an AVD in Android Studio)'
+              : 'No simulators or devices available'
+          ),
+          { code: 'action_failed' }
+        )
       }
     }
     return config
@@ -492,22 +978,96 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   /** Builds and runs a worktree's app: the panel's Build & Run, the status bar and `launchpad run`. */
   async function launch(workspace: WorkspaceInfo, projects: ProjectRef[], overrides: Overrides = {}): Promise<RunState> {
+    const key = keyOf(workspace)
     const config = await runConfig(workspace, projects, overrides)
-    await orca.storage.set(lastDestinationKey(config.destination!.platform), toJson(config.destination!))
-    const previous = runs.get(workspace.path)
-    if (previous) settleWaiters(workspace.path, { ...previous, phase: 'stopped', message: 'A new run replaced it' })
-    await endRun(workspace.path)
-    const statusFile = await fileFor(workspace.path, 'status')
-    const logFile = await fileFor(workspace.path, 'build')
-    const outFile = await fileFor(workspace.path, 'out')
+    const dest = config.destination!
+    const platform = platformOf(config.project, projects)
+    await orca.storage.set(lastDestinationKey(dest.platform, workspace.environment?.id), toJson(dest))
+    const previous = runs.get(key)
+    if (previous) settleWaiters(key, { ...previous, phase: 'stopped', message: 'A new run replaced it' })
+    await endRun(key)
+
+    const estimate = await orca.storage.get(buildTimeKey(key))
+    const now = Date.now()
+    const schemeTitle = displayTarget(config.scheme!, projects.find((p) => p.path === config.project))
+
+    if (workspace.environment) {
+      const backend = await remoteManager.resolve(workspace.environment)
+      const started = await backend.startRun({
+        workspaceId: workspace.id,
+        workspacePath: workspace.path,
+        platform,
+        config: {
+          project: config.project!,
+          scheme: config.scheme!,
+          configuration: config.configuration,
+          destination: dest
+        },
+        // Live Emulator preview is attached from this local desktop Orca over the paired channel.
+        openEmulator: false
+      })
+      let terminalId: string | undefined
+      try {
+        terminalId = (
+          await createRemoteTerminal(
+            workspace.environment.id,
+            workspace.id,
+            `▶ ${displayTarget(config.scheme!)}`,
+            started.followCommand
+          )
+        ).terminalId
+      } catch (e) {
+        orca.log(`remote terminal.create: ${(e as Error).message}`)
+      }
+      runWorkspaces.set(key, workspace)
+      setRun(key, {
+        phase: 'preparing',
+        startedAt: now,
+        phaseStartedAt: now,
+        estimatedBuildMs: typeof estimate === 'number' ? estimate : undefined,
+        logPath: started.logFile,
+        outPath: started.outFile,
+        statusPath: started.statusFile,
+        pid: started.pid,
+        ...(terminalId ? { terminalId } : {}),
+        scheme: schemeTitle,
+        platform,
+        destinationName: dest.name,
+        destinationUdid: dest.udid,
+        destinationKind: dest.kind,
+        ...(dest.osFamily ? { destinationOsFamily: dest.osFamily } : {}),
+        transport: backend.kind
+      })
+      startRemotePolling(workspace, started.statusFile, backend)
+      if (supportsEmulatorPreview(dest)) {
+        void attachEmulator({
+          device: dest.udid,
+          workspaceId: workspace.id,
+          envId: workspace.environment.id,
+          focus: true
+        }).then((res) => {
+          if (!res.attached && res.message) orca.log(`remote preview attach: ${res.message}`)
+        })
+      }
+      return runs.get(key)!
+    }
+
+    const statusFile = await fileFor(key, 'status')
+    const logFile = await fileFor(key, 'build')
+    const outFile = await fileFor(key, 'out')
     await writeFile(statusFile, 'preparing\n', 'utf8')
-    const estimate = await orca.storage.get(buildTimeKey(workspace.path))
     const pid = await startRun(
       {
-        platform: platformOf(config.project, projects),
-        config: { project: config.project!, scheme: config.scheme!, configuration: config.configuration, destination: config.destination! },
+        platform,
+        config: {
+          project: config.project!,
+          scheme: config.scheme!,
+          configuration: config.configuration,
+          destination: dest
+        },
         statusFile,
-        logFile
+        logFile,
+        worktreeId: workspace.id
       },
       outFile
     )
@@ -517,23 +1077,27 @@ export default function activate(orca: OrcaWorkerApi): void {
       title: `▶ ${displayTarget(config.scheme!)}`,
       command: await followCommand(outFile, pid)
     })
-    const now = Date.now()
-    runWorkspaces.set(workspace.path, workspace)
-    setRun(workspace.path, {
+    runWorkspaces.set(key, workspace)
+    setRun(key, {
       phase: 'preparing',
       startedAt: now,
       phaseStartedAt: now,
       estimatedBuildMs: typeof estimate === 'number' ? estimate : undefined,
       logPath: logFile,
       outPath: outFile,
+      statusPath: statusFile,
       pid,
       terminalId,
-      scheme: displayTarget(config.scheme!, projects.find((p) => p.path === config.project)),
-      platform: platformOf(config.project, projects),
-      destinationName: config.destination!.name
+      scheme: schemeTitle,
+      platform,
+      destinationName: dest.name,
+      destinationUdid: dest.udid,
+      destinationKind: dest.kind,
+      ...(dest.osFamily ? { destinationOsFamily: dest.osFamily } : {}),
+      transport: 'local'
     })
     startPolling(workspace, statusFile)
-    return runs.get(workspace.path)!
+    return runs.get(key)!
   }
 
   async function runFocused(): Promise<LaunchpadState> {
@@ -542,10 +1106,18 @@ export default function activate(orca: OrcaWorkerApi): void {
     return publish()
   }
 
-  async function stopRun(path?: string): Promise<LaunchpadState> {
-    const target = path ?? (await ensureFocused()).path
+  async function stopRun(keyOrPath?: string): Promise<LaunchpadState> {
+    const target = resolveRunKey(keyOrPath) ?? keyOf(await ensureFocused())
     const run = runs.get(target)
-    if (run?.pid) stopProcessGroup(run.pid)
+    const workspace = runWorkspaces.get(target)
+    if (run?.pid) {
+      if (workspace?.environment) {
+        const backend = await remoteManager.resolve(workspace.environment).catch(() => null)
+        await backend?.stopRun(run.pid).catch(() => undefined)
+      } else {
+        stopProcessGroup(run.pid)
+      }
+    }
     // Keep the terminal: it shows how the run ended.
     if (run && (isActive(run.phase) || run.phase === 'running')) {
       setRun(target, { ...run, phase: 'stopped', finishedAt: Date.now() })
@@ -553,8 +1125,61 @@ export default function activate(orca: OrcaWorkerApi): void {
     return publish()
   }
 
-  // Status bar press, palette and shortcut.
-  orca.commands.register('launchpad.run', async () => {
+  async function openPreview(udid?: string): Promise<{ attached: boolean; message?: string }> {
+    const workspace = await ensureFocused()
+    const key = keyOf(workspace)
+    const config = await readConfig(key)
+    const run = runs.get(key)
+    let dest: Destination | undefined = config.destination
+    if (udid) {
+      const { devices } = await devicesFor(workspace)
+      const hit = devices.find((d) => d.udid === udid)
+      dest = hit ? pickDestination(hit) : dest
+    }
+    if (!dest && run?.destinationUdid && run.platform && run.destinationKind) {
+      dest = {
+        platform: run.platform,
+        kind: run.destinationKind,
+        udid: run.destinationUdid,
+        name: run.destinationName ?? run.destinationUdid,
+        ...(run.destinationOsFamily ? { osFamily: run.destinationOsFamily } : {})
+      }
+    }
+    if (!dest) {
+      const { devices } = await devicesFor(workspace)
+      const platform = platformOf(config.project, focusedProjects)
+      const fallback = defaultDestination(platform, devices, workspace.name, config.scheme)
+      if (fallback) dest = pickDestination(fallback)
+    }
+    if (!dest) {
+      return { attached: false, message: 'No simulator or Android device available to preview.' }
+    }
+    if (!supportsEmulatorPreview(dest)) {
+      return {
+        attached: false,
+        message: 'Live screen preview is supported for iOS/tvOS simulators and Android emulators/phones. Physical iOS/tvOS devices stream console logs only.'
+      }
+    }
+    return attachEmulator({
+      device: udid ?? dest.udid,
+      workspaceId: workspace.id,
+      envId: workspace.environment?.id,
+      focus: true
+    })
+  }
+
+  // ── Commands ────────────────────────────────────────────────────────────────────────────────
+
+  function registerCommand(id: string, handler: (args: unknown) => unknown): void {
+    try {
+      orca.commands.register(id, handler)
+    } catch (e) {
+      // Tolerate tests mounting the worker with a subset of manifest commands.
+      orca.log(`command ${id}: ${(e as Error).message}`)
+    }
+  }
+
+  registerCommand('launchpad.run', async () => {
     try {
       const s = await runFocused()
       return `Build & Run: ${s.config.scheme} → ${s.config.destination?.name}`
@@ -564,10 +1189,36 @@ export default function activate(orca: OrcaWorkerApi): void {
       return message
     }
   })
-  orca.commands.register('launchpad.stop', async () => {
+
+  registerCommand('launchpad.stop', async () => {
     await stopRun()
     return 'Stopped'
   })
+
+  registerCommand('launchpad.preview', async () => {
+    try {
+      const res = await openPreview()
+      return res.attached ? 'Opened live Emulator preview' : res.message ?? 'Could not open preview'
+    } catch (e) {
+      const message = (e as Error).message
+      await notify(message, focused?.name ?? 'Mobile Launchpad')
+      return message
+    }
+  })
+
+  registerCommand('launchpad.bridge.enable', async () => {
+    try {
+      const msg = await enableBridgeServer()
+      await notify('Remote Bridge Server is running', 'Bridge')
+      return msg
+    } catch (e) {
+      return `Failed to start Remote Bridge Server: ${(e as Error).message}`
+    }
+  })
+
+  registerCommand('launchpad.bridge.status', () => bridgeStatusText(false))
+
+  // ── Events & panel handlers ─────────────────────────────────────────────────────────────────
 
   orca.events.on('workspace.changed', ({ context }) => focus(context))
 
@@ -578,21 +1229,25 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   orca.panels.handle('schemes.list', async ({ refresh }) => {
     const s = await state()
-    if (!s.config.project) return { schemes: [], appSchemes: [], configurations: [] }
+    if (!s.workspace || !s.config.project) return { schemes: [], appSchemes: [], configurations: [] }
     const platform = platformOf(s.config.project, s.projects)
     try {
-      const targets = await schemesFor(s.config.project, refresh)
+      const targets = await schemesFor(s.workspace, s.config.project, refresh)
       const target = s.config.scheme ?? defaultTarget(platform, s.config.project, targets)
-      return { ...targets, configurations: await listConfigurations(platform, s.config.project, target) }
+      return { ...targets, configurations: await configurationsFor(s.workspace, platform, s.config.project, target) }
     } catch (e) {
       return { schemes: [], appSchemes: [], configurations: [], error: (e as Error).message }
     }
   })
 
-  orca.panels.handle('devices.list', () => listDevices())
+  orca.panels.handle('devices.list', async () => {
+    if (!focused) await focus(await orca.host.call('workspace.readContext')).catch(() => undefined)
+    return devicesFor(focused)
+  })
 
   orca.panels.handle('config.update', async (patch) => {
     const workspace = await ensureFocused()
+    const key = keyOf(workspace)
     // `null` clears a field; a new project invalidates the scheme picked for the old one.
     const cleared = Object.fromEntries(
       Object.entries(patch).map(([k, v]) => [k, v === null ? undefined : v])
@@ -600,41 +1255,103 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (cleared.project !== undefined && !('scheme' in patch)) {
       const project = focusedProjects.find((p) => p.path === cleared.project)
       if (project) {
-        await switchProject(workspace.path, project)
+        await switchProject(key, project)
         delete cleared.project
       } else {
         cleared.scheme = undefined
       }
     }
-    await writeConfig(workspace.path, cleared)
+    await writeConfig(key, cleared)
     return publish()
   })
 
   orca.panels.handle('log.open', async ({ kind }) => {
     const workspace = await ensureFocused()
-    const run = runs.get(workspace.path)
+    const key = keyOf(workspace)
+    const run = runs.get(key)
     const path = kind === 'crash' ? run?.crashPath : run?.logPath
     if (!path) return { opened: false }
-    // Console reads both build logs and .ips crash reports.
-    await exec('open', ['-a', 'Console', path]).catch(() => exec('open', [path]))
+    let localPath = path
+    if (workspace.environment) {
+      const backend = await remoteManager.resolve(workspace.environment)
+      const content = await backend.readFile(path, 2 * 1024 * 1024)
+      const dir = join(await workDir(), 'remote-logs')
+      await mkdir(dir, { recursive: true, mode: 0o700 })
+      const hash = createHash('sha1').update(`${workspace.environment.id}:${path}`).digest('hex').slice(0, 10)
+      localPath = join(dir, `${hash}-${basename(path)}`)
+      await writeFile(localPath, content, 'utf8')
+    }
+    // Console reads both build logs and .ips crash reports on macOS; fall back to `open`.
+    await exec('open', ['-a', 'Console', localPath]).catch(() => exec('open', [localPath]))
     return { opened: true }
   })
 
-  orca.panels.handle('run', () => runFocused())
-  orca.panels.handle('stop', ({ path }) => stopRun(path))
+  orca.panels.handle('preview.open', async (input) => openPreview(input?.udid))
 
-  orca.panels.handle('worktree.show', async ({ path, terminal }) => {
-    const workspace = runWorkspaces.get(path)
+  orca.panels.handle('remote.configure', async (input) => {
+    const envId = input.envId || focused?.environment?.id
+    if (input.bridgeToken !== undefined && !input.bridgeUrl && !input.sshTarget && !input.mode) {
+      await writeSetting('remote.bridgeToken', input.bridgeToken.trim())
+    } else if (envId) {
+      const current = await readRemoteSettings()
+      const overrides = parseHostOverrides(current.hosts)
+      const existing = overrides[envId] ?? {}
+      overrides[envId] = {
+        ...existing,
+        ...(input.bridgeUrl !== undefined ? { bridgeUrl: input.bridgeUrl.trim() || undefined } : {}),
+        ...(input.bridgeToken !== undefined ? { bridgeToken: input.bridgeToken.trim() || undefined } : {}),
+        ...(input.sshTarget !== undefined ? { sshTarget: input.sshTarget.trim() || undefined } : {}),
+        ...(input.mode ? { mode: input.mode } : {})
+      }
+      await writeSetting('remote.hosts', JSON.stringify(overrides))
+      if (input.bridgeToken && !current.bridgeToken) {
+        await writeSetting('remote.bridgeToken', input.bridgeToken.trim())
+      }
+    }
+    return reloadFocusedRemote()
+  })
+
+  orca.panels.handle('remote.retry', () => reloadFocusedRemote())
+
+  orca.panels.handle('run', () => runFocused())
+  orca.panels.handle('stop', ({ key, path }) => stopRun(key ?? path))
+
+  orca.panels.handle('worktree.show', async ({ key, path, terminal }) => {
+    const resolved = resolveRunKey(key ?? path)
+    const workspace = resolved ? runWorkspaces.get(resolved) : undefined
     if (!workspace || !canNavigate()) return { shown: false }
-    if (terminal) return { shown: await showRunTerminal(path) }
+    if (terminal) return { shown: await showRunTerminal(resolved!) }
+    if (workspace.environment) {
+      await activateRemoteWorkspace(workspace.environment.id, workspace.id)
+      return { shown: true }
+    }
     await orca.host.call('workspace.open', { workspaceId: workspace.id })
     return { shown: true }
+  })
+
+  orca.panels.handle('simulator.createForWorktree', async ({ baseUdid, osFamily }) => {
+    const workspace = await ensureFocused()
+    const key = keyOf(workspace)
+    const { devices } = await devicesFor(workspace)
+    const base = devices.find((d) => d.udid === baseUdid)
+    if (!base) throw Object.assign(new Error('Base simulator not found'), { code: 'invalid_params' })
+    const family = base.osFamily ?? osFamily ?? 'ios'
+    const name = worktreeSimulatorName(workspace.name, family)
+    let device = devices.find((d) => d.kind === 'simulator' && d.name === name)
+    if (!device) {
+      const udid = workspace.environment
+        ? await (await remoteManager.resolve(workspace.environment)).createSimulator(name, base)
+        : await createSimulator(name, base)
+      device = { ...base, udid, name, state: 'shutdown' }
+    }
+    await writeConfig(key, { destination: pickDestination(device) })
+    return { state: await publish(), device }
   })
 
   // ── The `launchpad` command ─────────────────────────────────────────────────────────────────
   // Requests arrive as files in a private folder; see src/cli.ts.
 
-  const waiters = new Map<string, string[]>() // worktree path → requests waiting for the run's outcome
+  const waiters = new Map<string, string[]>() // worktree key → requests waiting for the run's outcome
   const ENDINGS: RunPhase[] = ['running', 'exited', 'failed', 'crashed', 'stopped']
   const inboxDir = async () => join(await workDir(), 'requests')
 
@@ -648,10 +1365,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     await rename(join(dir, `.${file}`), join(dir, file))
   }
 
-  function settleWaiters(path: string, run: RunState): void {
-    const ids = waiters.get(path)
+  function settleWaiters(key: string, run: RunState): void {
+    const ids = waiters.get(key)
     if (!ids?.length || !ENDINGS.includes(run.phase)) return
-    waiters.delete(path)
+    waiters.delete(key)
     for (const id of ids) {
       void answer(`done-${id}.sh`, {
         PHASE: run.phase,
@@ -681,7 +1398,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   /** The device `--device NAME` / `--simulator NAME` means. */
   function destinationFor(all: Device[], platform: Platform, workspace: WorkspaceInfo, request: CliRequest): Device | undefined {
     const devices = all.filter((d) => d.platform === platform)
-    const phone = platform === 'ios' ? 'iPhone' : 'Android phone'
+    const phone = platform === 'ios' ? 'iPhone/Apple TV' : 'Android phone'
     if (request.device !== undefined) {
       const query = request.device.toLowerCase()
       const phones = devices.filter((d) => d.kind === 'device' && d.name.toLowerCase().includes(query))
@@ -696,7 +1413,9 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (request.simulator !== undefined) {
       const query = request.simulator.toLowerCase()
       const sims = devices.filter((d) => d.kind === 'simulator' && d.name.toLowerCase().includes(query))
-      const pick = query ? sims.find((d) => d.state === 'booted') ?? sims[0] : defaultDestination(platform, sims, workspace.name)
+      const pick = query
+        ? sims.find((d) => d.state === 'booted') ?? sims[0]
+        : defaultDestination(platform, sims, workspace.name, request.scheme)
       if (!pick) throw new Error(`No ${platform === 'ios' ? 'simulator' : 'emulator'} matches "${request.simulator}"`)
       return pick
     }
@@ -718,14 +1437,42 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   async function handleRequest(id: string, request: CliRequest): Promise<void> {
     try {
+      if (request.cmd === 'bridge') {
+        const action = request.bridgeAction ?? 'status'
+        let message: string
+        if (action === 'enable') {
+          const port = request.port ? Number(request.port) : undefined
+          message = await enableBridgeServer({
+            token: request.token,
+            ...(port && Number.isFinite(port) ? { port } : {}),
+            bind: request.bind
+          })
+        } else if (action === 'disable') {
+          message = await disableBridgeServer()
+        } else {
+          message = await bridgeStatusText(request.showToken === '1')
+        }
+        await answer(`res-${id}.sh`, { OK: 1, MESSAGE: message })
+        return
+      }
       if (request.cmd === 'devices') {
         const { devices, error } = await listDevices()
-        const kindOf = (d: Device) => (d.platform === 'ios' ? (d.kind === 'device' ? 'iPhone' : 'simulator') : d.kind === 'device' ? 'Android' : 'emulator')
-        const osOf = (d: Device) => (d.platform === 'ios' ? `iOS ${d.os}` : /^API /.test(d.os) || !d.os ? d.os || 'Android' : `Android ${d.os}`)
+        const kindOf = (d: Device) =>
+          d.platform === 'ios'
+            ? d.osFamily === 'tvos'
+              ? d.kind === 'device' ? 'Apple TV' : 'tvOS sim'
+              : d.kind === 'device' ? 'iPhone' : 'simulator'
+            : d.kind === 'device' ? 'Android' : 'emulator'
+        const osOf = (d: Device) =>
+          d.platform === 'ios'
+            ? `${d.osFamily === 'tvos' ? 'tvOS' : 'iOS'} ${d.os}`
+            : /^API /.test(d.os) || !d.os ? d.os || 'Android' : `Android ${d.os}`
         const rows = devices.map((d) => {
           const where =
             d.kind === 'device'
-              ? d.state === 'connected' ? `${osOf(d)} · ${d.transport === 'cable' ? 'cable' : 'Wi-Fi'}` : `not connected${d.platform === 'android' && d.os ? ` (${d.os})` : ''}`
+              ? d.state === 'connected'
+                ? `${osOf(d)} · ${d.transport === 'cable' ? 'cable' : 'Wi-Fi'}`
+                : `not connected${d.platform === 'android' && d.os ? ` (${d.os})` : ''}`
               : `${osOf(d)}${d.state === 'booted' ? ' · running' : ''}`
           return `${kindOf(d).padEnd(9)}  ${d.name} · ${where}`
         })
@@ -733,31 +1480,34 @@ export default function activate(orca: OrcaWorkerApi): void {
         return
       }
       const workspace = await worktreeAt(request.cwd ?? '/')
+      const key = keyOf(workspace)
       if (request.cmd === 'status') {
-        const run = runs.get(workspace.path) ?? { phase: 'idle' as const }
+        const run = runs.get(key) ?? { phase: 'idle' as const }
         const detail =
-          run.phase === 'failed' ? [run.message, ...(run.errors ?? [])].filter(Boolean).join('\n')
-          : run.phase === 'crashed' ? run.crashTitle
-          : run.scheme ? `${run.scheme} → ${run.destinationName}` : ''
+          run.phase === 'failed'
+            ? [run.message, ...(run.errors ?? [])].filter(Boolean).join('\n')
+            : run.phase === 'crashed'
+              ? run.crashTitle
+              : run.scheme ? `${run.scheme} → ${run.destinationName}` : ''
         await answer(`res-${id}.sh`, { OK: 1, WORKSPACE: workspace.name, PHASE_LABEL: PHASE_WORDS[run.phase], DETAIL: detail })
         return
       }
       if (request.cmd === 'stop') {
-        const run = runs.get(workspace.path)
+        const run = runs.get(key)
         const live = !!run && (isActive(run.phase) || run.phase === 'running')
-        await stopRun(workspace.path)
+        await stopRun(key)
         await answer(`res-${id}.sh`, { OK: 1, MESSAGE: live ? `Stopped ${run!.scheme} in ${workspace.name}` : `Nothing runs in ${workspace.name}` })
         return
       }
-      const projects = workspace.path === focused?.path ? focusedProjects : await findProjects(workspace.path)
-      const saved = await readConfig(workspace.path)
+      const projects = focused && keyOf(focused) === key ? focusedProjects : await findProjects(workspace.path)
+      const saved = await readConfig(key)
       const platform: Platform =
         request.platform ?? (saved.project && projects.some((p) => p.path === saved.project) ? platformOf(saved.project, projects) : projects[0]?.platform ?? 'ios')
       const wantsDevice = request.device !== undefined || request.simulator !== undefined
       const destination = wantsDevice ? destinationFor((await listDevices()).devices, platform, workspace, request) : undefined
       const run = await launch(workspace, projects, { destination, scheme: request.scheme, configuration: request.configuration, platform })
-      waiters.set(workspace.path, [...(waiters.get(workspace.path) ?? []), id])
-      const config = await readConfig(workspace.path)
+      waiters.set(key, [...(waiters.get(key) ?? []), id])
+      const config = await readConfig(key)
       await publish()
       await answer(`res-${id}.sh`, {
         OK: 1,
@@ -765,7 +1515,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         SCHEME: run.scheme,
         CONFIGURATION: config.configuration,
         DESTINATION: run.destinationName,
-        STATUS_FILE: await fileFor(workspace.path, 'status'),
+        STATUS_FILE: run.statusPath ?? (await fileFor(key, 'status')),
         OUT_FILE: run.outPath,
         LOG_FILE: run.logPath
       })
@@ -780,7 +1530,11 @@ export default function activate(orca: OrcaWorkerApi): void {
     await mkdir(dir, { recursive: true, mode: 0o700 })
     await chmod(dir, 0o700)
     const cli = join(await workDir(), 'launchpad')
-    await writeFile(cli, `#!/bin/bash\n# launchpad: written by the Mobile Launchpad Orca plugin each time it starts.\nREQ_DIR=${shellQuote(dir)}\n${CLI_SCRIPT}`, 'utf8')
+    await writeFile(
+      cli,
+      `#!/bin/bash\n# launchpad: written by the Mobile Launchpad Orca plugin each time it starts.\nREQ_DIR=${shellQuote(dir)}\n${CLI_SCRIPT}`,
+      'utf8'
+    )
     await chmod(cli, 0o755)
     const alive = join(dir, '.alive')
     let busy = false
@@ -808,25 +1562,11 @@ export default function activate(orca: OrcaWorkerApi): void {
     })
   }
 
+  void syncBridgeServer()
   void restoreRuns()
     .then(() => publish())
     .catch((e) => orca.log(`restore runs: ${(e as Error).message}`))
   void startInbox().catch((e) => orca.log(`launchpad inbox: ${(e as Error).message}`))
-
-  orca.panels.handle('simulator.createForWorktree', async ({ baseUdid }) => {
-    const workspace = await ensureFocused()
-    const name = worktreeSimulatorName(workspace.name)
-    const { devices } = await listDevices()
-    let device = devices.find((d) => d.kind === 'simulator' && d.name === name)
-    if (!device) {
-      const base = devices.find((d) => d.udid === baseUdid)
-      if (!base) throw Object.assign(new Error('Base simulator not found'), { code: 'invalid_params' })
-      const udid = await createSimulator(name, base)
-      device = { ...base, udid, name, state: 'shutdown' }
-    }
-    await writeConfig(workspace.path, { destination: pickDestination(device) })
-    return { state: await publish(), device }
-  })
 }
 
 /** What a run is called: the scheme, or for Android the app's name (`:app` → Brewlog). */
@@ -840,6 +1580,12 @@ function toJson<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T
 }
 
-function pickDestination(device: Device) {
-  return { platform: device.platform, kind: device.kind, udid: device.udid, name: device.name }
+function pickDestination(device: Device): Destination {
+  return {
+    platform: device.platform,
+    kind: device.kind,
+    udid: device.udid,
+    name: device.name,
+    ...(device.osFamily ? { osFamily: device.osFamily } : {})
+  }
 }

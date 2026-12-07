@@ -12,7 +12,7 @@ import {
 } from './android'
 import { preferredAndroidDestination, preferredModule, summarizeAndroidCrash } from './android-parse'
 import { findProjects as findIosProjects, listAppSchemes, listDevices as listIosDevices, listSchemes, startRun as startIosRun } from './ios'
-import { preferredDestination as preferredIosDestination, preferredScheme, summarizeCrash } from './ios-parse'
+import { inferAppleOsFamily, preferredDestination as preferredIosDestination, preferredScheme, summarizeCrash } from './ios-parse'
 
 /** iOS projects first (Xcode workspace before project), then Gradle builds. */
 export async function findProjects(root: string): Promise<ProjectRef[]> {
@@ -61,10 +61,17 @@ export async function listDevices(): Promise<{ devices: Device[]; error?: string
 }
 
 /** A sensible destination for the platform, among its own devices only. */
-export function defaultDestination(platform: Platform, devices: readonly Device[], workspaceName: string): Device | undefined {
+export function defaultDestination(
+  platform: Platform,
+  devices: readonly Device[],
+  workspaceName: string,
+  scheme?: string
+): Device | undefined {
   if (platform === 'android') return preferredAndroidDestination(devices)
   const ios = devices.filter((d) => d.platform === 'ios')
-  return ios.length ? preferredIosDestination(ios, worktreeSimulatorName(workspaceName)) : undefined
+  if (!ios.length) return undefined
+  const osFamily = inferAppleOsFamily(scheme)
+  return preferredIosDestination(ios, worktreeSimulatorName(workspaceName, osFamily), osFamily)
 }
 
 /** The listed device a destination names, when it can be run on now: a simulator or emulator
@@ -82,10 +89,20 @@ export function chooseDestination(
   devices: readonly Device[],
   workspaceName: string,
   saved: Destination | undefined,
-  lastUsed: Destination | undefined
+  lastUsed: Destination | undefined,
+  scheme?: string
 ): Device | undefined {
   const own = (d: Destination | undefined) => (d?.platform === platform ? availableDevice(d, devices) : undefined)
-  return own(saved) ?? own(lastUsed) ?? defaultDestination(platform, devices.filter((d) => d.kind === 'simulator' || d.state === 'connected'), workspaceName)
+  return (
+    own(saved) ??
+    own(lastUsed) ??
+    defaultDestination(
+      platform,
+      devices.filter((d) => d.kind === 'simulator' || d.state === 'connected'),
+      workspaceName,
+      scheme
+    )
+  )
 }
 
 export type StartRequest = {
@@ -93,11 +110,14 @@ export type StartRequest = {
   config: Required<Pick<WorkspaceConfig, 'project' | 'scheme' | 'configuration' | 'destination'>>
   statusFile: string
   logFile: string
+  openEmulator?: boolean
+  worktreeId?: string
 }
 
 /** Starts the platform's runner; answers its process group's pid. */
 export function startRun(request: StartRequest, outFile: string): Promise<number> {
   const { config } = request
+  const open = request.openEmulator ?? true
   if (request.platform === 'android') {
     return startAndroidRun(
       {
@@ -107,7 +127,8 @@ export function startRun(request: StartRequest, outFile: string): Promise<number
         destination: config.destination,
         statusFile: request.statusFile,
         logFile: request.logFile,
-        openEmulatorPane: true
+        openEmulatorPane: open,
+        worktreeId: request.worktreeId
       },
       outFile
     )
@@ -120,7 +141,8 @@ export function startRun(request: StartRequest, outFile: string): Promise<number
       destination: config.destination,
       statusFile: request.statusFile,
       logFile: request.logFile,
-      openSimulatorApp: true
+      openSimulatorApp: open,
+      worktreeId: request.worktreeId
     },
     outFile
   )

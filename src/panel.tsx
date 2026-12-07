@@ -11,6 +11,7 @@ import {
   EmptyState,
   Heading,
   IconButton,
+  Input,
   List,
   ListItem,
   plugin,
@@ -30,12 +31,14 @@ import {
   type PanelContext
 } from 'orca'
 import './protocol'
-import { preferredScheme } from './platforms/ios-parse'
+import { inferAppleOsFamily, preferredScheme } from './platforms/ios-parse'
 import { preferredModule } from './platforms/android-parse'
 import { progressOf } from './progress'
 export { progressOf } from './progress'
 import {
   isActive,
+  supportsEmulatorPreview,
+  workspaceKey,
   worktreeSimulatorName,
   type Device,
   type LaunchpadState,
@@ -70,22 +73,27 @@ function targetLabel(s: LaunchpadState, target: string): string {
   return target === ':app' && project?.name ? project.name : target.slice(1)
 }
 
-/** Configurations (iOS) or build variants (Android) the worker offers for the project. */
+/** Configurations (iOS/tvOS) or build variants (Android) the worker offers for the project. */
 const configurations = atom<string[] | null>(null)
 const schemesError = atom<string | undefined>(undefined)
 const devices = atom<Device[] | null>(null)
 const devicesError = atom<string | undefined>(undefined)
 const busy = atom<string | null>(null)
 const error = atom<string | null>(null)
+const previewNotice = atom<string | null>(null)
+const tokenInput = atom('')
+const targetOverrideInput = atom('')
 const destinationTab = atom('destinationTab', 'simulators', { persist: 'plugin' })
 /** Whether the destination picker under the launch card is open; the card's chip toggles it. */
 const pickerOpen = atom('pickerOpen', true, { persist: 'plugin' })
 
 let schemesFor: string | undefined
+let hostFor: string | undefined
 
 async function guarded(label: string, action: () => Promise<unknown>): Promise<void> {
   set(busy, label)
   set(error, null)
+  set(previewNotice, null)
   try {
     await action()
   } catch (e) {
@@ -132,11 +140,21 @@ function updateConfig(label: string, patch: Partial<WorkspaceConfig>): Promise<v
 }
 
 function receive(next: LaunchpadState): void {
+  const prev = read(state)
+  const nextHost = next.workspace?.environment?.id ?? 'local'
+  const hostChanged = hostFor !== undefined && nextHost !== hostFor
+  const transportJustConnected = prev?.remoteError && !next.remoteError
+  hostFor = nextHost
   set(state, next)
-  if (next.config.project !== schemesFor) {
-    schemesFor = next.config.project
+  const projectKey = next.config.project ? `${nextHost}:${next.config.project}` : undefined
+  if (projectKey !== schemesFor) {
+    schemesFor = projectKey
     if (next.config.project) void loadSchemes()
     else set(schemes, [])
+  }
+  if (hostChanged || transportJustConnected) {
+    set(previewNotice, null)
+    void loadDevices()
   }
 }
 
@@ -145,6 +163,7 @@ const LAUNCH_CELEBRATION_MS = 5000
 
 export function setup(ctx: PanelContext): void {
   schemesFor = undefined // a new panel run loads its schemes again
+  hostFor = undefined
   ctx.subscriptions.push(plugin.on('state.changed', receive))
   void plugin.request('state.get').then(receive, (e: Error) => set(error, e.message))
   void loadDevices()
@@ -208,6 +227,20 @@ function transportLabel(d: { transport?: 'wifi' | 'cable' }): string {
   return d.transport === 'cable' ? 'Cable' : 'Wi-Fi'
 }
 
+function remoteBadgeText(s: LaunchpadState): string | null {
+  const env = s.workspace?.environment
+  if (!env) return null
+  const via = s.transport === 'bridge' ? 'Bridge' : s.transport === 'ssh' ? 'SSH' : undefined
+  return via ? `☁ ${env.name} · ${via}` : `☁ ${env.name}`
+}
+
+async function openPreviewFor(udid?: string): Promise<void> {
+  await guarded('preview', async () => {
+    const res = await plugin.request('preview.open', udid ? { udid } : {}, { timeoutMs: 60_000 })
+    if (!res.attached && res.message) set(previewNotice, res.message)
+  })
+}
+
 function LaunchCard({ s }: { s: LaunchpadState }) {
   const run = s.run
   const phase = PHASE[run.phase]
@@ -224,6 +257,7 @@ function LaunchCard({ s }: { s: LaunchpadState }) {
   const platforms = Array.from(new Set(s.projects.map((p) => p.platform)))
   // The branch says which worktree this is; fall back to the worktree's name without one.
   const branch = s.workspace?.branch ? `⎇ ${s.workspace.branch}` : s.workspace?.name ?? ''
+  const remoteBadge = remoteBadgeText(s)
   // "Alex’s iPhone 18 Pro" → "iPhone 18 Pro": the chip is narrow.
   const shortName = destination?.name.replace(/^.*?[’']s\s+/, '')
   const how = !destination
@@ -238,11 +272,13 @@ function LaunchCard({ s }: { s: LaunchpadState }) {
   const chipTooltip = !destination
     ? 'No destination chosen: runs on the worktree simulator or a booted one. Choose one.'
     : `${destination.name}${device ? ` · ${deviceDescription(device)}` : ''}. Change destination.`
+  const canPreview = supportsEmulatorPreview(destination)
   const disabled = read(busy) !== null
   const frame = read(tick)
   const now = Date.now()
   const progress = progressOf(run, now)
   const celebrating = run.phase === 'running' && now - (run.phaseStartedAt ?? 0) < LAUNCH_CELEBRATION_MS
+  const notice = read(previewNotice)
   return (
     <Box border={live || run.phase === 'failed' || run.phase === 'crashed' ? phase.tone : true} radius="lg" padding="md" background="card" gap="sm">
       {platforms.length > 1 ? (
@@ -275,6 +311,20 @@ function LaunchCard({ s }: { s: LaunchpadState }) {
             </Button>
           </Stack>
         </Box>
+        {canPreview ? (
+          <IconButton
+            icon="open-external"
+            label="Preview"
+            tooltip={
+              s.workspace?.environment
+                ? `Open live Emulator preview from ${s.workspace.environment.name}`
+                : 'Open live Emulator preview in Orca'
+            }
+            variant="outline"
+            disabled={disabled}
+            onPress={() => openPreviewFor(destination?.udid)}
+          />
+        ) : null}
         {live ? (
           <IconButton
             icon="refresh"
@@ -337,10 +387,122 @@ function LaunchCard({ s }: { s: LaunchpadState }) {
         </Text>
       ) : null}
 
-      <Text muted size="xs" truncate>
-        {branch}
-      </Text>
+      {notice ? (
+        <Text size="xs" tone="warning">
+          {notice}
+        </Text>
+      ) : null}
+
+      <Row justify="between" align="center" gap="xs">
+        <Text muted size="xs" truncate>
+          {branch}
+        </Text>
+        {remoteBadge ? <Badge tone="accent">{remoteBadge}</Badge> : null}
+      </Row>
     </Box>
+  )
+}
+
+// ── Remote host setup ─────────────────────────────────────────────────────────────────────────
+
+function RemoteSetup({ s }: { s: LaunchpadState }) {
+  const env = s.workspace?.environment
+  if (!env || !s.remoteError) return null
+  const host = env.host || env.name
+  const disabled = read(busy) !== null
+  const list = read(devices) ?? []
+  const previewable = list.filter((d) => supportsEmulatorPreview(d))
+
+  async function saveAndConnect(): Promise<void> {
+    const token = read(tokenInput).trim()
+    const rawTarget = read(targetOverrideInput).trim()
+    let bridgeUrl: string | undefined
+    let sshTarget: string | undefined
+    let mode: 'auto' | 'bridge' | 'ssh' | undefined
+    if (rawTarget) {
+      if (/^https?:\/\//i.test(rawTarget)) {
+        bridgeUrl = rawTarget
+        mode = 'bridge'
+      } else if (/^ssh:\/\//i.test(rawTarget)) {
+        sshTarget = rawTarget.replace(/^ssh:\/\//i, '').replace(/\/.*$/, '')
+        mode = 'ssh'
+      } else {
+        sshTarget = rawTarget
+        mode = 'auto'
+      }
+    }
+    await guarded('connect', async () => {
+      const next = await plugin.request('remote.configure', {
+        envId: env!.id,
+        ...(token ? { bridgeToken: token } : {}),
+        ...(bridgeUrl ? { bridgeUrl } : {}),
+        ...(sshTarget ? { sshTarget } : {}),
+        ...(mode ? { mode } : {})
+      })
+      receive(next)
+    })
+  }
+
+  return (
+    <Stack gap="md">
+      <Callout tone="warning" title={`Connect to remote host ${env.name}`} icon="cloud">
+        <Stack gap="sm">
+          <Text size="sm">{s.remoteError}</Text>
+          <Text size="xs" muted>
+            {`On ${host}, install Mobile Launchpad and run \`launchpad bridge enable\` in a remote terminal (or turn on Remote Bridge Server in Settings), then paste the token below.`}
+          </Text>
+          <Input
+            label="Bridge Token"
+            type="password"
+            placeholder="Paste token from remote host"
+            value={read(tokenInput)}
+            onChange={(v) => set(tokenInput, v)}
+          />
+          <Input
+            label="Host Override (optional)"
+            placeholder={`http://${host}:47821 or user@${host}`}
+            value={read(targetOverrideInput)}
+            onChange={(v) => set(targetOverrideInput, v)}
+          />
+          <Row gap="xs">
+            <Button
+              variant="solid"
+              tone="accent"
+              size="sm"
+              icon="plug"
+              disabled={disabled}
+              onPress={saveAndConnect}
+            >
+              Connect
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              icon="refresh"
+              disabled={disabled}
+              onPress={() => guarded('retry', async () => receive(await plugin.request('remote.retry')))}
+            >
+              Retry
+            </Button>
+          </Row>
+        </Stack>
+      </Callout>
+      {previewable.length > 0 ? (
+        <Stack gap="xs">
+          <Heading level={3}>{`Simulators on ${env.name} · ${previewable.length}`}</Heading>
+          <List label={`Simulators on ${env.name}`}>
+            {previewable.map((d) => (
+              <ListItem
+                title={d.name}
+                description={`${deviceDescription(d)} · click to preview`}
+                icon={deviceIcon(d)}
+                onPress={() => openPreviewFor(d.udid)}
+              />
+            ))}
+          </List>
+        </Stack>
+      ) : null}
+    </Stack>
   )
 }
 
@@ -353,8 +515,9 @@ function OtherRunCard({ other, canNavigate }: { other: OtherRun; canNavigate: bo
   const live = active || run.phase === 'running'
   read(tick) // redraw with the animation
   const progress = progressOf(run, Date.now())
+  const remoteKey = workspace.environment ? { key: workspaceKey(workspace) } : {}
   const show = (terminal: boolean) =>
-    guarded('show', () => plugin.request('worktree.show', { path: workspace.path, terminal }))
+    guarded('show', () => plugin.request('worktree.show', { path: workspace.path, ...remoteKey, terminal }))
   return (
     <Box border={phase.tone === 'neutral' ? true : phase.tone} radius="md" padding="sm" gap="xs">
       <Row justify="between" align="center" gap="xs">
@@ -364,8 +527,11 @@ function OtherRunCard({ other, canNavigate }: { other: OtherRun; canNavigate: bo
           </Text>
           {run.platform ? (
             <Text muted size="xs">
-              {run.platform === 'ios' ? 'iOS' : 'Android'}
+              {run.platform === 'ios' ? (run.destinationOsFamily === 'tvos' ? 'tvOS' : 'iOS') : 'Android'}
             </Text>
+          ) : null}
+          {workspace.environment ? (
+            <Badge tone="neutral">{`☁ ${workspace.environment.name}`}</Badge>
           ) : null}
         </Row>
         <Badge tone={phase.tone}>{phase.label}</Badge>
@@ -403,7 +569,9 @@ function OtherRunCard({ other, canNavigate }: { other: OtherRun; canNavigate: bo
             variant="ghost"
             tone="danger"
             icon="stop"
-            onPress={() => guarded('stop', async () => receive(await plugin.request('stop', { path: workspace.path })))}
+            onPress={() =>
+              guarded('stop', async () => receive(await plugin.request('stop', { path: workspace.path, ...remoteKey })))
+            }
           >
             Stop
           </Button>
@@ -439,7 +607,7 @@ function BuildFailure({ run }: { run: LaunchpadState['run'] }) {
         <Text size="sm">{run.message ?? 'Check the build log.'}</Text>
         {errors.length > 0 ? <CodeView label="Errors" code={errors.join('\n')} wrap maxHeight="sm" /> : null}
         {run.logTail ? (
-          <Collapsible title="Build log" description="Last lines of xcodebuild's output">
+          <Collapsible title="Build log" description="Last lines of the build output">
             <CodeView label="Build log" code={run.logTail} wrap lineNumbers maxHeight="md" />
           </Collapsible>
         ) : null}
@@ -507,24 +675,37 @@ function SchemeWarning({ s }: { s: LaunchpadState }) {
 function deviceDescription(d: Device): string {
   if (d.platform === 'android') {
     const os = !d.os || /^API /.test(d.os) ? d.os || 'Android' : `Android ${d.os}`
-    if (d.kind === 'device') return d.state === 'connected' ? `${os} · ${transportLabel(d)}` : d.os === 'unauthorized' ? 'allow USB debugging on the phone' : 'not connected'
+    if (d.kind === 'device') {
+      return d.state === 'connected'
+        ? `${os} · ${transportLabel(d)}`
+        : d.os === 'unauthorized'
+          ? 'allow USB debugging on the phone'
+          : 'not connected'
+    }
     return d.state === 'booted' ? `${os} · running` : os
   }
+  const osName = d.osFamily === 'tvos' ? 'tvOS' : 'iOS'
   if (d.kind === 'device') {
-    return d.state === 'connected' ? `iOS ${d.os} · ${transportLabel(d)}` : `iOS ${d.os} · not connected`
+    return d.state === 'connected' ? `${osName} ${d.os} · ${transportLabel(d)}` : `${osName} ${d.os} · not connected`
   }
-  return d.state === 'booted' ? `iOS ${d.os} · booted` : `iOS ${d.os}`
+  return d.state === 'booted' ? `${osName} ${d.os} · booted` : `${osName} ${d.os}`
 }
 
 function deviceIcon(d: Device) {
   if (d.kind === 'device') return d.state !== 'connected' ? 'close' : d.transport === 'cable' ? 'plug' : 'globe'
-  return d.state === 'booted' ? 'zap' : /iPad/.test(d.name) ? 'layers' : 'blocks'
+  return d.state === 'booted' ? 'zap' : /iPad|Apple TV/.test(d.name) ? 'layers' : 'blocks'
 }
 
 function choose(device: Device): void {
   // Like a dropdown: picking closes the picker; the card's chip opens it again.
   void updateConfig('destination', {
-    destination: { platform: device.platform, kind: device.kind, udid: device.udid, name: device.name }
+    destination: {
+      platform: device.platform,
+      kind: device.kind,
+      udid: device.udid,
+      name: device.name,
+      ...(device.osFamily ? { osFamily: device.osFamily } : {})
+    }
   }).then(() => set(pickerOpen, false))
 }
 
@@ -561,7 +742,9 @@ function Destinations({ s }: { s: LaunchpadState }) {
   const selected = s.config.destination?.udid
   const header = (
     <Row justify="between" align="center">
-      <Heading level={3}>Destination</Heading>
+      <Heading level={3}>
+        {s.workspace?.environment ? `Destination · ${s.workspace.environment.name}` : 'Destination'}
+      </Heading>
       <IconButton icon="refresh" label="Reload devices" variant="ghost" size="sm" onPress={() => loadDevices()} />
     </Row>
   )
@@ -580,9 +763,16 @@ function Destinations({ s }: { s: LaunchpadState }) {
   const sims = mine.filter((d) => d.kind === 'simulator')
   const booted = sims.filter((d) => d.state === 'booted')
   const others = sims.filter((d) => d.state !== 'booted')
-  const worktreeSim = s.workspace ? worktreeSimulatorName(s.workspace.name) : ''
+  const osFamily = inferAppleOsFamily(s.config.scheme ?? autoScheme(s))
+  const worktreeSim = s.workspace ? worktreeSimulatorName(s.workspace.name, osFamily) : ''
   const hasWorktreeSim = sims.some((d) => d.name === worktreeSim)
-  const base = sims.find((d) => d.udid === selected) ?? sims.find((d) => /iPhone/.test(d.name)) ?? sims[0]
+  const base =
+    sims.find((d) => d.udid === selected) ??
+    (osFamily === 'tvos'
+      ? sims.find((d) => d.osFamily === 'tvos')
+      : sims.find((d) => (d.osFamily ?? 'ios') === 'ios' && /iPhone/.test(d.name))) ??
+    sims[0]
+  const baseOsName = base?.osFamily === 'tvos' ? 'tvOS' : 'iOS'
   const connected = physical.filter((d) => d.state === 'connected').length
   return (
     <Stack gap="sm">
@@ -612,11 +802,18 @@ function Destinations({ s }: { s: LaunchpadState }) {
                 variant="outline"
                 icon="add"
                 size="sm"
-                tooltip={`Creates "${worktreeSim}": a ${base.name} on iOS ${base.os} just for this worktree`}
+                tooltip={`Creates "${worktreeSim}": a ${base.name} on ${baseOsName} ${base.os} just for this worktree`}
                 disabled={read(busy) !== null}
                 onPress={() =>
                   guarded('simulator', async () => {
-                    receive((await plugin.request('simulator.createForWorktree', { baseUdid: base.udid })).state)
+                    receive(
+                      (
+                        await plugin.request('simulator.createForWorktree', {
+                          baseUdid: base.udid,
+                          ...(base.osFamily ? { osFamily: base.osFamily } : {})
+                        })
+                      ).state
+                    )
                     await loadDevices()
                   })
                 }
@@ -636,7 +833,7 @@ function Destinations({ s }: { s: LaunchpadState }) {
               description={
                 android
                   ? 'Connect your phone by USB with USB debugging on, or pair it over Wi-Fi (Developer options → Wireless debugging).'
-                  : 'Connect your iPhone by cable, or pair it over Wi-Fi in Xcode (Window → Devices and Simulators).'
+                  : 'Connect your iPhone or Apple TV by cable, or pair it over Wi-Fi in Xcode (Window → Devices and Simulators).'
               }
             />
           )}
@@ -710,6 +907,14 @@ export default function Panel() {
     return (
       <Stack gap="md">
         <EmptyState icon="rocket" title="No active worktree" description="Open a worktree with a mobile app." />
+        <OtherRuns s={s} />
+      </Stack>
+    )
+  }
+  if (s.workspace.environment && s.remoteError) {
+    return (
+      <Stack gap="md">
+        <RemoteSetup s={s} />
         <OtherRuns s={s} />
       </Stack>
     )
