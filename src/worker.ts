@@ -1180,12 +1180,59 @@ export default function activate(orca: OrcaWorkerApi): void {
     })
   }
 
-  async function openPreview(udid?: string): Promise<{ attached: boolean; previewUrl?: string; message?: string }> {
-    const workspace = await ensureFocused()
-    const key = keyOf(workspace)
-    const config = await readConfig(key)
-    const run = runs.get(key)
-    let dest: Destination | undefined = config.destination
+  async function openPreview(udid?: string, runKey?: string): Promise<{ attached: boolean; previewUrl?: string; message?: string }> {
+    let workspace: WorkspaceInfo | undefined = runKey ? runWorkspaces.get(runKey) : undefined
+    let key = workspace ? keyOf(workspace) : undefined
+    let run = key ? runs.get(key) : undefined
+    let config: WorkspaceConfig | undefined = key ? await readConfig(key) : undefined
+    let dest: Destination | undefined
+
+    if (!workspace) {
+      const focused = await ensureFocused()
+      const focusedKey = keyOf(focused)
+      const focusedCfg = await readConfig(focusedKey)
+      const focusedRun = runs.get(focusedKey)
+      if (focusedProjects.length > 0 || focusedCfg.destination || focusedRun?.destinationUdid || udid) {
+        workspace = focused
+        key = focusedKey
+        run = focusedRun
+        config = focusedCfg
+      } else {
+        // When focused on a non-mobile worktree, attach to an active simulator/emulator run in another worktree.
+        for (const [otherKey, otherRun] of runs.entries()) {
+          if (
+            (isActive(otherRun.phase) || otherRun.phase === 'running') &&
+            otherRun.destinationUdid &&
+            otherRun.destinationKind &&
+            otherRun.platform &&
+            supportsEmulatorPreview({
+              platform: otherRun.platform,
+              kind: otherRun.destinationKind,
+              udid: otherRun.destinationUdid,
+              name: otherRun.destinationName ?? otherRun.destinationUdid,
+              osFamily: otherRun.destinationOsFamily
+            })
+          ) {
+            const otherWs = runWorkspaces.get(otherKey)
+            if (otherWs) {
+              workspace = otherWs
+              key = otherKey
+              run = otherRun
+              config = await readConfig(otherKey)
+              break
+            }
+          }
+        }
+        if (!workspace) {
+          workspace = focused
+          key = focusedKey
+          run = focusedRun
+          config = focusedCfg
+        }
+      }
+    }
+
+    dest = config?.destination
     if (udid) {
       const { devices } = await devicesFor(workspace)
       const hit = devices.find((d) => d.udid === udid)
@@ -1202,8 +1249,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
     if (!dest) {
       const { devices } = await devicesFor(workspace)
-      const platform = platformOf(config.project, focusedProjects)
-      const fallback = defaultDestination(platform, devices, workspace.name, config.scheme)
+      const platform = platformOf(config?.project, focusedProjects)
+      const fallback = defaultDestination(platform, devices, workspace.name, config?.scheme)
       if (fallback) dest = pickDestination(fallback)
     }
     if (!dest) {
@@ -1343,7 +1390,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { opened: true }
   })
 
-  orca.panels.handle('preview.open', async (input) => openPreview(input?.udid))
+  orca.panels.handle('preview.open', async (input) => openPreview(input?.udid, input?.key))
   orca.panels.handle('preview.state', () => toJson(previewPump.state()))
   orca.panels.handle('preview.subscribe', (input, ctx) => toJson(previewPump.subscribe(ctx.panel.id, Boolean(input?.active))))
   orca.panels.handle('preview.frame', async (input) => toJson(await previewPump.nextFrame(input ?? {})))

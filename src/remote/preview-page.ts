@@ -67,7 +67,7 @@ export function renderPreviewHtml(opts: PreviewPageOptions): string {
   * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
   html, body {
     margin: 0; padding: 0; height: 100%; width: 100%;
-    background: radial-gradient(circle at 50% 44%, var(--dh-stage-glow) 0%, transparent 64%), var(--dh-stage);
+    background: var(--dh-stage);
     color: var(--dh-text);
     font: 12px/1.35 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
     -webkit-font-smoothing: antialiased;

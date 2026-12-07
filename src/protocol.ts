@@ -26,7 +26,7 @@ declare module 'orca' {
     /** Opens the last run's build log or crash report in Console (downloads remote logs first). */
     'log.open': { input: { kind: 'build' | 'crash' }; output: { opened: boolean } }
     /** Attaches the current (or requested) simulator/emulator/Android device and opens the live preview panel. */
-    'preview.open': { input: { udid?: string }; output: { attached: boolean; previewUrl?: string; message?: string } }
+    'preview.open': { input: { udid?: string; key?: string }; output: { attached: boolean; previewUrl?: string; message?: string } }
     /** Current Device Preview panel state (active device, host, mode). */
     'preview.state': { output: PreviewPanelState }
     /** Registers or renews a Device Preview panel's push subscription (heartbeat every ~4.5s). */

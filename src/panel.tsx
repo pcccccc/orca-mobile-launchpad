@@ -238,9 +238,12 @@ function remoteBadgeText(s: LaunchpadState): string | null {
   return via ? `${env.name} · ${via}` : env.name
 }
 
-async function openPreviewFor(udid?: string): Promise<void> {
+async function openPreviewFor(udid?: string, key?: string): Promise<void> {
   await guarded('preview', async () => {
-    const res = await plugin.request('preview.open', udid ? { udid } : {}, { timeoutMs: 60_000 })
+    const payload: { udid?: string; key?: string } = {}
+    if (udid) payload.udid = udid
+    if (key) payload.key = key
+    const res = await plugin.request('preview.open', payload, { timeoutMs: 60_000 })
     set(previewLink, res.previewUrl ?? null)
     if (!res.attached && res.message) set(previewNotice, res.message)
   })
@@ -310,11 +313,9 @@ function LaunchCard({ s }: { s: LaunchpadState }) {
         <Row gap="xs" align="center">
           <Heading level={1}>{title}</Heading>
           <Badge tone="neutral">{s.config.configuration}</Badge>
+          {remoteBadge ? <Badge tone="neutral">{remoteBadge}</Badge> : null}
         </Row>
-        <Row gap="xs" align="center">
-          {remoteBadge ? <Badge tone="accent">{remoteBadge}</Badge> : null}
-          <Badge tone={phase.tone}>{phase.label}</Badge>
-        </Row>
+        <Badge tone={phase.tone}>{phase.label}</Badge>
       </Row>
 
       <Box direction="row" gap="xs" align="center">
@@ -539,6 +540,19 @@ function OtherRunCard({ other, canNavigate }: { other: OtherRun; canNavigate: bo
   const remoteKey = workspace.environment ? { key: workspaceKey(workspace) } : {}
   const show = (terminal: boolean) =>
     guarded('show', () => plugin.request('worktree.show', { path: workspace.path, ...remoteKey, terminal }))
+  const canPreviewOther = Boolean(
+    run.destinationUdid &&
+      run.destinationKind &&
+      run.platform &&
+      supportsEmulatorPreview({
+        platform: run.platform,
+        kind: run.destinationKind,
+        udid: run.destinationUdid,
+        name: run.destinationName ?? run.destinationUdid,
+        osFamily: run.destinationOsFamily
+      })
+  )
+  const runKey = workspace.environment ? `${workspace.environment.id}:${workspace.path}` : workspace.path
   const metaParts = [workspace.branch || workspace.name, run.destinationName].filter(Boolean)
   return (
     <Box
@@ -591,6 +605,17 @@ function OtherRunCard({ other, canNavigate }: { other: OtherRun; canNavigate: bo
           {canNavigate && run.terminalId ? (
             <Button size="sm" variant="outline" icon="terminal" onPress={() => show(true)}>
               Terminal
+            </Button>
+          ) : null}
+          {canPreviewOther ? (
+            <Button
+              size="sm"
+              variant="outline"
+              icon="open-external"
+              disabled={read(busy) !== null}
+              onPress={() => openPreviewFor(run.destinationUdid, runKey)}
+            >
+              Preview
             </Button>
           ) : null}
         </Row>
