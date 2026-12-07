@@ -28,6 +28,7 @@ import { createSimulator } from '../platforms/ios'
 import { extractBuildErrors, formatLiveLog, logTail } from '../platforms/ios-parse'
 import { followCommand, isAlive, readFileTail, stopProcessGroup, workDir } from '../platforms/runner'
 import { isActive, type AppleOsFamily, type Device, type Platform, type RunPhase } from '../types'
+import { JpegScaler, readJpegSize, type PreviewQuality } from './jpeg-scaler'
 import { renderPreviewHtml } from './preview-page'
 import type {
   RemotePreviewOrientation,
@@ -474,6 +475,11 @@ export async function startBridgeServer(config: BridgeServerConfig): Promise<Bri
   const previewSessions = new Map<string, PreviewSession>()
   const orientationByUdid = new Map<string, RemotePreviewOrientation>()
   const activeUpstreams = new Set<{ destroy(): void }>()
+  const activeScalers = new Set<JpegScaler>()
+  // Pre-compile the native macOS ImageIO scaler once in the background so streams start hot.
+  const warmupScaler = new JpegScaler()
+  warmupScaler.warmup()
+  warmupScaler.close()
 
   function pruneSessions(): void {
     const cutoff = Date.now() - PREVIEW_TTL_MS
@@ -644,7 +650,17 @@ export async function startBridgeServer(config: BridgeServerConfig): Promise<Bri
     }
   }
 
-  function proxyMjpegStream(session: PreviewSession, res: ServerResponse, allowReattach = true): void {
+  function parseStreamQuality(raw: string | null): PreviewQuality {
+    if (raw === 'fast' || raw === 'hd' || raw === 'full') return raw
+    return 'auto'
+  }
+
+  function proxyMjpegStream(
+    session: PreviewSession,
+    res: ServerResponse,
+    quality: PreviewQuality = 'auto',
+    allowReattach = true
+  ): void {
     const tryReattachOrFail = (status: number, error: string) => {
       if (!allowReattach || res.headersSent || res.destroyed) {
         if (!res.headersSent) sendJson(res, status, { ok: false, error })
@@ -656,7 +672,7 @@ export async function startBridgeServer(config: BridgeServerConfig): Promise<Bri
           if (res.destroyed) return
           if (reattached.streamUrl) {
             session.streamUrl = reattached.streamUrl
-            proxyMjpegStream(session, res, false)
+            proxyMjpegStream(session, res, quality, false)
             return
           }
           if (!res.headersSent) sendJson(res, status, { ok: false, error })
@@ -670,35 +686,160 @@ export async function startBridgeServer(config: BridgeServerConfig): Promise<Bri
       tryReattachOrFail(503, 'MJPEG stream not attached')
       return
     }
+
+    const SOI = Buffer.from([0xff, 0xd8])
+    const EOI = Buffer.from([0xff, 0xd9])
+    const isFoldable = session.platform === 'ios' && /\bduo\b|\bfold\b/i.test(session.name)
+    const scaler = new JpegScaler()
+    scaler.setQuality(quality)
+    activeScalers.add(scaler)
+    const minIntervalMs = quality === 'full' ? 0 : 50
+
+    let buf: Buffer = Buffer.alloc(0)
+    let lastRaw: Buffer | null = null
+    let pendingRaw: Buffer | null = null
+    let draining = false
+    let lastEmitAt = 0
+    let paceTimer: ReturnType<typeof setTimeout> | undefined
+    let sharpenTimer: ReturnType<typeof setTimeout> | undefined
+    let closed = false
+
+    const writePart = (jpeg: Buffer, scaled: boolean, duoInner: boolean): void => {
+      if (closed || res.destroyed || !res.headersSent) return
+      const hdr =
+        `--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ${jpeg.length}\r\n` +
+        (scaled ? 'X-Scaled: 1\r\n' : '') +
+        (isFoldable ? `X-Duo-Inner: ${duoInner ? 1 : 0}\r\n` : '') +
+        '\r\n'
+      const ok1 = res.write(hdr)
+      const ok2 = res.write(jpeg)
+      const ok3 = res.write('\r\n')
+      lastEmitAt = Date.now()
+      if (!ok1 || !ok2 || !ok3) draining = true
+    }
+
+    const emitFrame = (raw: Buffer): void => {
+      if (closed || res.destroyed) return
+      const dim = isFoldable ? readJpegSize(raw) : null
+      const duoInner = Boolean(dim && Math.max(dim.width, dim.height) >= 2400)
+      if (sharpenTimer) {
+        clearTimeout(sharpenTimer)
+        sharpenTimer = undefined
+      }
+      if (quality === 'full' || !scaler.shouldScale(raw)) {
+        writePart(raw, false, duoInner)
+        return
+      }
+      scaler.submit(raw, (ready) => {
+        if (closed || res.destroyed) return
+        writePart(ready, ready !== raw, duoInner)
+      })
+      if (quality === 'auto') {
+        sharpenTimer = setTimeout(() => {
+          sharpenTimer = undefined
+          if (!closed && !res.destroyed && !draining && lastRaw === raw) {
+            writePart(raw, false, duoInner)
+          }
+        }, 320)
+        ;(sharpenTimer as { unref?: () => void }).unref?.()
+      }
+    }
+
+    const pumpPending = (): void => {
+      if (closed || res.destroyed || draining || !pendingRaw) return
+      const wait = minIntervalMs > 0 ? minIntervalMs - (Date.now() - lastEmitAt) : 0
+      if (wait > 0) {
+        if (!paceTimer) {
+          paceTimer = setTimeout(() => {
+            paceTimer = undefined
+            pumpPending()
+          }, wait)
+          ;(paceTimer as { unref?: () => void }).unref?.()
+        }
+        return
+      }
+      const next = pendingRaw
+      pendingRaw = null
+      emitFrame(next)
+    }
+
+    res.on('drain', () => {
+      draining = false
+      pumpPending()
+    })
+
     const upstream = httpRequest(session.streamUrl, (upRes) => {
       if ((upRes.statusCode ?? 500) >= 400) {
         upRes.resume()
-        activeUpstreams.delete(upstream)
+        cleanup()
         tryReattachOrFail(502, `Upstream stream returned HTTP ${upRes.statusCode}`)
         return
       }
+      res.socket?.setNoDelay(true)
       res.writeHead(200, {
-        'content-type': upRes.headers['content-type'] || 'multipart/x-mixed-replace; boundary=frame',
+        'content-type': 'multipart/x-mixed-replace; boundary=frame',
         'cache-control': 'no-cache, no-store',
         connection: 'keep-alive'
       })
-      upRes.pipe(res)
+      upRes.on('data', (chunk: Buffer) => {
+        if (closed || res.destroyed) return
+        buf = buf.length ? Buffer.concat([buf, chunk]) : chunk
+        if (buf.length > 8 * 1024 * 1024) buf = buf.subarray(-2 * 1024 * 1024)
+        let latestJpeg: Buffer | null = null
+        while (true) {
+          const start = buf.indexOf(SOI)
+          if (start < 0) {
+            buf = Buffer.alloc(0)
+            break
+          }
+          const end = buf.indexOf(EOI, start + 2)
+          if (end < 0) {
+            if (start > 0) buf = buf.subarray(start)
+            break
+          }
+          latestJpeg = buf.subarray(start, end + 2)
+          buf = buf.subarray(end + 2)
+        }
+        if (!latestJpeg || latestJpeg.length <= 100) return
+        const copy = Buffer.from(latestJpeg)
+        // Drop byte-identical idle frames right on the remote host: 0 network traffic while static.
+        if (lastRaw && lastRaw.length === copy.length && lastRaw.equals(copy)) return
+        lastRaw = copy
+        pendingRaw = copy
+        pumpPending()
+      })
+      upRes.on('end', () => {
+        cleanup()
+        if (!res.destroyed) res.end()
+      })
     })
     activeUpstreams.add(upstream)
     const cleanup = () => {
+      if (closed) return
+      closed = true
+      if (paceTimer) {
+        clearTimeout(paceTimer)
+        paceTimer = undefined
+      }
+      if (sharpenTimer) {
+        clearTimeout(sharpenTimer)
+        sharpenTimer = undefined
+      }
       activeUpstreams.delete(upstream)
+      activeScalers.delete(scaler)
+      scaler.close()
       upstream.destroy()
     }
     upstream.on('error', () => {
-      activeUpstreams.delete(upstream)
+      cleanup()
       tryReattachOrFail(502, 'Upstream stream disconnected')
     })
     res.on('close', cleanup)
     upstream.end()
   }
 
-  async function handlePreviewRoute(req: IncomingMessage, res: ServerResponse, pathname: string): Promise<boolean> {
-    const match = /^\/preview\/([A-Za-z0-9_-]+)(?:\/(stream|frame\.png|input))?$/.exec(pathname)
+  async function handlePreviewRoute(req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
+    const match = /^\/preview\/([A-Za-z0-9_-]+)(?:\/(stream|frame\.png|input))?$/.exec(url.pathname)
     if (!match) return false
     const ticket = match[1]!
     const sub = match[2]
@@ -728,7 +869,7 @@ export async function startBridgeServer(config: BridgeServerConfig): Promise<Bri
     }
 
     if (sub === 'stream' && req.method === 'GET') {
-      proxyMjpegStream(session, res)
+      proxyMjpegStream(session, res, parseStreamQuality(url.searchParams.get('q')))
       return true
     }
 
@@ -765,7 +906,7 @@ export async function startBridgeServer(config: BridgeServerConfig): Promise<Bri
     try {
       const url = new URL(req.url ?? '/', 'http://localhost')
       if (url.pathname.startsWith('/preview/')) {
-        const handled = await handlePreviewRoute(req, res, url.pathname)
+        const handled = await handlePreviewRoute(req, res, url)
         if (handled) return
       }
       if (config.token && !tokenMatches(config.token, req.headers.authorization)) {
@@ -821,6 +962,8 @@ export async function startBridgeServer(config: BridgeServerConfig): Promise<Bri
     close(): Promise<void> {
       for (const up of activeUpstreams) up.destroy()
       activeUpstreams.clear()
+      for (const sc of activeScalers) sc.close()
+      activeScalers.clear()
       previewSessions.clear()
       return new Promise((resolveClose) => {
         server.closeAllConnections?.()

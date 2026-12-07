@@ -821,12 +821,15 @@ function updateAppearanceButton() {
 }
 
 function updateQualityButton() {
-  const labels = { auto: 'Auto', hd: '1080p', full: 'Full' };
+  const labels = { auto: 'Auto', fast: 'Fast', hd: '1080p', full: 'Full' };
+  const tips = {
+    auto: 'Auto Retina (720p motion + Full static)',
+    fast: 'Fast Low-Bandwidth (560p · ideal for VPN/Internet)',
+    hd: '1080p HD',
+    full: 'Full Native Retina'
+  };
   btnQuality.textContent = labels[quality] || 'Auto';
-  btnQuality.setAttribute(
-    'data-tip',
-    quality === 'auto' ? 'Auto Retina (1080p motion + Full static)' : 'Resolution: ' + btnQuality.textContent
-  );
+  btnQuality.setAttribute('data-tip', tips[quality] || tips.auto);
 }
 
 function updateHingeUI(angle) {
@@ -985,7 +988,7 @@ function applyState(s) {
 
   orientation = (s.orientation === 'landscape_left' || s.orientation === 'landscape_right') ? s.orientation : 'portrait';
   appearance = s.appearance === 'dark' ? 'dark' : 'light';
-  quality = (s.quality === 'hd' || s.quality === 'full') ? s.quality : 'auto';
+  quality = (s.quality === 'fast' || s.quality === 'hd' || s.quality === 'full') ? s.quality : 'auto';
   updateRotateButtons();
   updateAppearanceButton();
   updateQualityButton();
@@ -1353,7 +1356,7 @@ function finishDrag(ev) {
     void sendInput({ action: 'tap', x: p.x, y: p.y });
   } else {
     const endPt = pt ? { x: pt.x, y: pt.y } : state.points[state.points.length - 1];
-    const pts = state.points.length >= 8 ? [...state.points, endPt] : interpolateSwipe(state.points[0], endPt, 10);
+    const pts = state.points.length >= 6 ? [...state.points, endPt] : interpolateSwipe(state.points[0], endPt, 5);
     void sendInput({ action: 'gesture', points: pts });
   }
 }
@@ -1363,20 +1366,40 @@ canvasEl.addEventListener('pointercancel', () => {
   dragDot.style.display = 'none';
 });
 
-let wheelLock = false;
+let wheelInFlight = false;
+let wheelPendingDy = 0;
+let wheelAnchor = null;
+let wheelTimer = null;
+function flushWheel() {
+  wheelTimer = null;
+  if (wheelInFlight || !wheelPendingDy || !wheelAnchor || !current || !current.active) return;
+  const rawDy = wheelPendingDy;
+  const anchor = wheelAnchor;
+  wheelPendingDy = 0;
+  // Scale proportional to accumulated scroll distance, clamped to a comfortable single-screen flick.
+  const mag = Math.max(0.14, Math.min(0.55, Math.abs(rawDy) / 260));
+  const dy = rawDy > 0 ? -mag : mag;
+  const vy1 = Math.max(0.12, Math.min(0.88, anchor.vy));
+  const vy2 = Math.max(0.05, Math.min(0.95, vy1 + dy));
+  const p1 = toSensorCoords(anchor.vx, vy1);
+  const p2 = toSensorCoords(anchor.vx, vy2);
+  wheelInFlight = true;
+  void sendInput({ action: 'gesture', points: interpolateSwipe(p1, p2, 4) })
+    .finally(() => {
+      wheelInFlight = false;
+      if (wheelPendingDy) flushWheel();
+    });
+}
 canvasEl.addEventListener('wheel', (ev) => {
   ev.preventDefault();
-  if (wheelLock || !current || !current.active || current.osFamily === 'tvos') return;
+  if (!current || !current.active || current.osFamily === 'tvos') return;
   const pt = normCoords(ev);
   if (!pt) return;
-  wheelLock = true;
-  const dy = ev.deltaY > 0 ? -0.32 : 0.32;
-  const vy2 = Math.max(0.06, Math.min(0.94, pt.vy + dy));
-  const p1 = toSensorCoords(pt.vx, pt.vy);
-  const p2 = toSensorCoords(pt.vx, vy2);
-  const pts = interpolateSwipe(p1, p2, 10);
-  void sendInput({ action: 'gesture', points: pts })
-    .finally(() => setTimeout(() => { wheelLock = false; }, 160));
+  wheelPendingDy += ev.deltaY;
+  wheelAnchor = pt;
+  if (!wheelInFlight && !wheelTimer) {
+    wheelTimer = setTimeout(flushWheel, 35);
+  }
 }, { passive: false });
 
 const BUTTON_LABELS = {
@@ -1491,14 +1514,19 @@ for (const btn of document.querySelectorAll('[data-action="screenshot"]')) {
 }
 
 btnQuality.addEventListener('click', async () => {
-  const order = ['auto', 'hd', 'full'];
+  const order = ['auto', 'fast', 'hd', 'full'];
   const next = order[(order.indexOf(quality) + 1) % order.length];
   const prev = quality;
   quality = next;
   updateQualityButton();
-  const desc = next === 'auto' ? 'Auto Retina (1080p motion + Full static)' : next === 'hd' ? '1080p HD' : 'Full Native Retina';
+  const desc = {
+    auto: 'Auto Retina (720p motion + Full static)',
+    fast: 'Fast · Low Bandwidth (560p)',
+    hd: '1080p HD',
+    full: 'Full Native Retina'
+  }[next];
   toast(desc);
-  const ok = await sendInput({ action: 'quality', quality: next });
+  const ok = await sendInput({ action: 'quality', preset: next });
   if (!ok) {
     quality = prev;
     updateQualityButton();

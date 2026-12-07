@@ -10,7 +10,40 @@ import type { Readable, Writable } from 'node:stream'
 import { exec } from '../exec'
 import { workDir } from '../platforms/runner'
 
-export type PreviewQuality = 'auto' | 'hd' | 'full'
+export type PreviewQuality = 'auto' | 'fast' | 'hd' | 'full'
+
+/** Reads width/height from a JPEG SOF marker in <0.02ms without decoding pixels. */
+export function readJpegSize(buf: Buffer): { width: number; height: number } | null {
+  if (buf.length < 4 || buf[0] !== 0xff || buf[1] !== 0xd8) return null
+  let i = 2
+  while (i + 9 < buf.length) {
+    if (buf[i] !== 0xff) {
+      i++
+      continue
+    }
+    while (i < buf.length && buf[i] === 0xff) i++
+    if (i >= buf.length) break
+    const marker = buf[i++]!
+    if (marker === 0xd9 || marker === 0xda) break
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue
+    if (i + 2 > buf.length) break
+    const len = buf.readUInt16BE(i)
+    if (len < 2 || i + len > buf.length) break
+    if (
+      (marker >= 0xc0 && marker <= 0xc3) ||
+      (marker >= 0xc5 && marker <= 0xc7) ||
+      (marker >= 0xc9 && marker <= 0xcb) ||
+      (marker >= 0xcd && marker <= 0xcf)
+    ) {
+      if (i + 7 <= buf.length) {
+        return { height: buf.readUInt16BE(i + 3), width: buf.readUInt16BE(i + 5) }
+      }
+      break
+    }
+    i += len
+  }
+  return null
+}
 
 type QualitySpec = {
   maxPx: number
@@ -20,10 +53,13 @@ type QualitySpec = {
 }
 
 const QUALITY_SPECS: Record<Exclude<PreviewQuality, 'full'>, QualitySpec> = {
-  // Crisp 1080p (~760x1080, ~120 KB, ~20 ms, 1 single IPC post) during motion;
-  // in 'auto' mode, PreviewStreamPump automatically pushes the native Full frame 220ms after idle.
-  auto: { maxPx: 1080, quality: 0.78, subsample: 2, minBytes: 155_000 },
-  hd: { maxPx: 1080, quality: 0.78, subsample: 2, minBytes: 155_000 }
+  // Balanced 720p (~54 KB, ~12 ms, ~7.8 Mbps at 18fps, 1 single IPC post) during motion;
+  // snaps to native Full Retina once the screen settles.
+  auto: { maxPx: 720, quality: 0.68, subsample: 2, minBytes: 75_000 },
+  // Ultra-light 560p (~33 KB, 5 ms, ~4.5 Mbps at 18fps) for internet / VPN / cellular links.
+  fast: { maxPx: 560, quality: 0.62, subsample: 4, minBytes: 45_000 },
+  // Crisp 1080p (~105 KB, ~15 ms, 1 single IPC post) for high-detail inspection.
+  hd: { maxPx: 1080, quality: 0.78, subsample: 2, minBytes: 140_000 }
 }
 
 const SCALER_VERSION = 'v2'

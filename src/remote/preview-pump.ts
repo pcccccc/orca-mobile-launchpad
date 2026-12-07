@@ -5,7 +5,7 @@
 // by frame traffic), and disconnects automatically when no panel is visible.
 import { request as httpRequest, type ClientRequest } from 'node:http'
 import type { AppleOsFamily, Platform } from '../types'
-import { JpegScaler, type PreviewQuality } from './jpeg-scaler'
+import { JpegScaler, readJpegSize, type PreviewQuality } from './jpeg-scaler'
 
 export type { PreviewQuality }
 
@@ -75,49 +75,18 @@ type CachedFrame = {
   duoInner?: boolean
 }
 
-/** Reads width/height from a JPEG SOF marker in <0.02ms without decoding pixels. */
-function readJpegSize(buf: Buffer): { width: number; height: number } | null {
-  if (buf.length < 4 || buf[0] !== 0xff || buf[1] !== 0xd8) return null
-  let i = 2
-  while (i + 9 < buf.length) {
-    if (buf[i] !== 0xff) {
-      i++
-      continue
-    }
-    while (i < buf.length && buf[i] === 0xff) i++
-    if (i >= buf.length) break
-    const marker = buf[i++]!
-    if (marker === 0xd9 || marker === 0xda) break
-    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue
-    if (i + 2 > buf.length) break
-    const len = buf.readUInt16BE(i)
-    if (len < 2 || i + len > buf.length) break
-    // SOF0..SOF3, SOF5..SOF7, SOF9..SOF11, SOF13..SOF15
-    if (
-      (marker >= 0xc0 && marker <= 0xc3) ||
-      (marker >= 0xc5 && marker <= 0xc7) ||
-      (marker >= 0xc9 && marker <= 0xcb) ||
-      (marker >= 0xcd && marker <= 0xcf)
-    ) {
-      if (i + 7 <= buf.length) {
-        return { height: buf.readUInt16BE(i + 3), width: buf.readUInt16BE(i + 5) }
-      }
-      break
-    }
-    i += len
-  }
-  return null
-}
-
 type Subscriber = {
   expiresAt: number
   lastPushedSeq: number
 }
 
 // Orca's `panels.post` contract: max 256 KiB per message, 200 messages per 10 seconds.
+// Smooth 55ms pacing (~18.2 fps for 1-chunk frames) prevents burning the 10s quota in a burst
+// and freezing for seconds on screens with continuous animations.
 const POST_CHUNK_CHARS = 220_000
 const POST_WINDOW_MS = 10_000
 const MAX_POSTS_PER_WINDOW = 190
+const MIN_PUSH_INTERVAL_MS = 55
 const SUBSCRIBER_TTL_MS = 12_000
 const SNAPSHOT_INTERVAL_MS = 400
 
@@ -152,6 +121,7 @@ export class PreviewStreamPump {
   private lastSnapAt = 0
   private streamStartedAt = 0
   private lastFrameAt = 0
+  private lastPushAt = 0
 
   private subscribers = new Map<string, Subscriber>()
   private postTimestamps: number[] = []
@@ -218,6 +188,7 @@ export class PreviewStreamPump {
       return this.state()
     }
     const existing = this.subscribers.get(id)
+    if (reset || !existing) this.lastPushAt = 0
     this.subscribers.set(id, {
       expiresAt: Date.now() + SUBSCRIBER_TTL_MS,
       lastPushedSeq: reset || !existing ? 0 : existing.lastPushedSeq
@@ -313,6 +284,20 @@ export class PreviewStreamPump {
     const needed = totalChunks * recipients.length
     if (needed > MAX_POSTS_PER_WINDOW) return
 
+    // Pace continuous streams evenly across the 10s window so animated apps never burst-and-freeze.
+    const minGap = MIN_PUSH_INTERVAL_MS * needed
+    const sinceLast = this.lastPushAt > 0 ? now - this.lastPushAt : minGap
+    if (sinceLast < minGap) {
+      if (!this.flushTimer) {
+        this.flushTimer = setTimeout(() => {
+          this.flushTimer = undefined
+          this.flushPush()
+        }, Math.max(10, minGap - sinceLast))
+        ;(this.flushTimer as { unref?: () => void }).unref?.()
+      }
+      return
+    }
+
     if (this.postTimestamps.length + needed > MAX_POSTS_PER_WINDOW) {
       // Wait until just enough old posts expire from the 10s window, then send whatever frame is newest.
       if (!this.flushTimer) {
@@ -332,11 +317,8 @@ export class PreviewStreamPump {
       clearTimeout(this.flushTimer)
       this.flushTimer = undefined
     }
-    if (this.sharpenTimer) {
-      clearTimeout(this.sharpenTimer)
-      this.sharpenTimer = undefined
-    }
 
+    this.lastPushAt = now
     for (const [panelId, sub] of recipients) {
       for (let idx = 0; idx < totalChunks; idx++) {
         const start = idx * POST_CHUNK_CHARS
@@ -384,7 +366,8 @@ export class PreviewStreamPump {
   private startMjpegStream(): void {
     if (this.streamReq || !this.target || !this.target.hasMjpeg) return
     this.streamStartedAt = Date.now()
-    const streamUrl = `${this.target.previewUrl}/stream`
+    const sep = this.target.previewUrl.includes('?') ? '&' : '?'
+    const streamUrl = `${this.target.previewUrl}/stream${sep}q=${encodeURIComponent(this.scaler.quality())}`
     const req = httpRequest(streamUrl, (res) => {
       if (res.statusCode === 404 || res.statusCode === 410) {
         res.resume()
@@ -406,17 +389,24 @@ export class PreviewStreamPump {
         buf = buf.length ? Buffer.concat([buf, chunk]) : chunk
         if (buf.length > 8 * 1024 * 1024) buf = buf.subarray(-2 * 1024 * 1024)
         let latestJpeg: Buffer | null = null
+        let latestRemoteScaled = false
+        let latestDuoHeader: boolean | undefined
         while (true) {
           const start = buf.indexOf(SOI)
           if (start < 0) {
-            buf = Buffer.alloc(0)
+            if (buf.length > 256) buf = buf.subarray(-256)
             break
           }
           const end = buf.indexOf(EOI, start + 2)
           if (end < 0) {
-            if (start > 0) buf = buf.subarray(start)
+            const keepFrom = Math.max(0, start - 256)
+            if (keepFrom > 0) buf = buf.subarray(keepFrom)
             break
           }
+          const hdr = start > 0 ? buf.subarray(Math.max(0, start - 256), start).toString('latin1') : ''
+          latestRemoteScaled = /x-scaled:\s*1/i.test(hdr)
+          const duoMatch = /x-duo-inner:\s*([01])/i.exec(hdr)
+          latestDuoHeader = duoMatch ? duoMatch[1] === '1' : undefined
           latestJpeg = buf.subarray(start, end + 2)
           buf = buf.subarray(end + 2)
         }
@@ -428,10 +418,12 @@ export class PreviewStreamPump {
           }
           this.lastRawFrame = copy
           const isFoldable = Boolean(this.target && this.target.platform === 'ios' && /\bduo\b|\bfold\b/i.test(this.target.deviceName))
-          const dim = isFoldable ? readJpegSize(copy) : null
+          const dim = isFoldable && latestDuoHeader === undefined ? readJpegSize(copy) : null
           // iPhone Duo outer display is 1398x2034 (portrait upright); inner display is 2007x2853 (mounted 90deg CCW).
-          const duoInner = Boolean(dim && Math.max(dim.width, dim.height) >= 2400)
-          if (isFoldable && dim) {
+          const duoInner = latestDuoHeader !== undefined
+            ? latestDuoHeader
+            : Boolean(dim && Math.max(dim.width, dim.height) >= 2400)
+          if (isFoldable && (latestDuoHeader !== undefined || dim)) {
             if (!duoInner && this.hingeAngle > 15) this.hingeAngle = 0
             else if (duoInner && this.hingeAngle <= 15) this.hingeAngle = 180
           }
@@ -439,18 +431,23 @@ export class PreviewStreamPump {
             clearTimeout(this.sharpenTimer)
             this.sharpenTimer = undefined
           }
+          // If the remote Bridge already scaled this frame, push directly with zero local re-encoding.
+          if (latestRemoteScaled) {
+            this.pushFrame(copy.toString('base64'), 'image/jpeg', 'mjpeg', duoInner)
+            return
+          }
           const wasScaled = this.scaler.shouldScale(copy)
           this.scaler.submit(copy, (ready) => {
             this.pushFrame(ready.toString('base64'), 'image/jpeg', 'mjpeg', duoInner)
           })
-          // In 'auto' mode, push the untouched full-resolution native frame 220ms after motion settles.
+          // Legacy Bridge fallback: push untouched full-res frame 320ms after motion settles in 'auto' mode.
           if (wasScaled && this.scaler.quality() === 'auto') {
             this.sharpenTimer = setTimeout(() => {
               this.sharpenTimer = undefined
               if (this.lastRawFrame === copy && this.hasLiveSubscribers()) {
                 this.pushFrame(copy.toString('base64'), 'image/jpeg', 'mjpeg', duoInner)
               }
-            }, 220)
+            }, 320)
             ;(this.sharpenTimer as { unref?: () => void }).unref?.()
           }
         }
@@ -602,8 +599,8 @@ export class PreviewStreamPump {
     if (!this.target) return { ok: false, error: 'No active preview session' }
     this.bumpIdle()
     if (payload.action === 'quality') {
-      const preset = payload.preset
-      if (preset !== 'auto' && preset !== 'hd' && preset !== 'full') {
+      const preset = payload.preset ?? payload.quality
+      if (preset !== 'auto' && preset !== 'fast' && preset !== 'hd' && preset !== 'full') {
         return { ok: false, error: 'Invalid quality preset' }
       }
       if (this.sharpenTimer) {
@@ -611,7 +608,14 @@ export class PreviewStreamPump {
         this.sharpenTimer = undefined
       }
       this.scaler.setQuality(preset)
-      if (this.lastRawFrame) {
+      if (this.streamReq && this.mode === 'mjpeg' && this.target.hasMjpeg) {
+        // Re-open upstream stream with the new `?q=` preset so the remote Bridge switches encoding immediately.
+        const oldReq = this.streamReq
+        this.streamReq = null
+        this.lastRawFrame = null
+        oldReq.destroy()
+        if (this.hasLiveSubscribers()) this.startMjpegStream()
+      } else if (this.lastRawFrame) {
         const raw = this.lastRawFrame
         const isFoldable = Boolean(this.target && this.target.platform === 'ios' && /\bduo\b|\bfold\b/i.test(this.target.deviceName))
         const dim = isFoldable ? readJpegSize(raw) : null

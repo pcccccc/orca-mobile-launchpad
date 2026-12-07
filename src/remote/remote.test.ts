@@ -267,6 +267,9 @@ test('BridgeServer enforces token on non-loopback and authenticates RPC end-to-e
       assert.equal(pumpDark.ok, true)
       assert.equal(pump.state().appearance, 'dark')
       assert.equal(pump.state().quality, 'auto')
+      const pumpFast = await pump.sendInput({ action: 'quality', quality: 'fast' })
+      assert.equal(pumpFast.ok, true)
+      assert.equal(pump.state().quality, 'fast')
       const pumpHd = await pump.sendInput({ action: 'quality', preset: 'hd' })
       assert.equal(pumpHd.ok, true)
       assert.equal(pump.state().quality, 'hd')
@@ -298,12 +301,15 @@ test('BridgeServer enforces token on non-loopback and authenticates RPC end-to-e
       assert.equal(pushed[0]!.total, 1)
       assert.equal(pushed[0]!.len, 150_000)
 
-      // Pushing a 300 KB frame splits into 2 chunks <= 220 KB each.
+      // Pushing a 300 KB frame immediately after seq 2 is smoothly paced across the 10s budget,
+      // then splits cleanly into 2 chunks <= 220 KB each.
       ;(pump as unknown as { pushFrame: (b64: string, mime: 'image/jpeg', mode: 'mjpeg') => void }).pushFrame(
         frame1,
         'image/jpeg',
         'mjpeg'
       )
+      assert.equal(pushed.length, 1)
+      await new Promise((r) => setTimeout(r, 140))
       assert.equal(pushed.length, 3)
       assert.equal(pushed[1]!.seq, 3)
       assert.equal(pushed[1]!.idx, 0)
