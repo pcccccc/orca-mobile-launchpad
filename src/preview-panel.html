@@ -621,6 +621,7 @@ let hingeAngle = 180;
 let appearance = 'light';
 let lastFrameData = null;
 let toastTimer = null;
+let fpsIdleTimer = null;
 const frameTimes = [];
 
 function toast(msg) {
@@ -637,8 +638,15 @@ function updateFpsLabel(mode) {
   const fps = frameTimes.length > 1
     ? Math.round(((frameTimes.length - 1) * 1000) / Math.max(1, now - frameTimes[0]))
     : 0;
-  const tag = mode === 'mjpeg' ? (fps ? 'Live · ' + fps + ' fps' : 'Live') : 'Snapshot';
+  const tag = mode === 'mjpeg' ? (fps >= 2 ? 'Live · ' + fps + ' fps' : 'Live') : 'Snapshot';
   if (current) subEl.textContent = tag + ' · ' + (current.host || 'local');
+  clearTimeout(fpsIdleTimer);
+  fpsIdleTimer = setTimeout(() => {
+    frameTimes.length = 0;
+    if (current && current.active) {
+      subEl.textContent = (mode === 'mjpeg' ? 'Live' : 'Snapshot') + ' · ' + (current.host || 'local');
+    }
+  }, 1800);
 }
 
 function updateRotateButtons() {

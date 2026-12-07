@@ -5,6 +5,7 @@
 // by frame traffic), and disconnects automatically when no panel is visible.
 import { request as httpRequest, type ClientRequest } from 'node:http'
 import type { AppleOsFamily, Platform } from '../types'
+import { JpegScaler } from './jpeg-scaler'
 
 export type PreviewTarget = {
   previewUrl: string
@@ -108,6 +109,8 @@ export class PreviewStreamPump {
 
   private subscribers = new Map<string, Subscriber>()
   private postTimestamps: number[] = []
+  private lastRawFrame: Buffer | null = null
+  private readonly scaler = new JpegScaler()
 
   constructor(options: PreviewStreamPumpOptions = {}) {
     this.onChunk = options.onChunk
@@ -119,14 +122,16 @@ export class PreviewStreamPump {
     this.target = target
     this.seq = 0
     this.frames.clear()
+    this.lastRawFrame = null
     this.lastError = undefined
     this.mode = target?.hasMjpeg ? 'mjpeg' : 'snapshot'
     this.orientation = 'portrait'
     this.hingeAngle = 180
     this.appearance = 'light'
     for (const sub of this.subscribers.values()) sub.lastPushedSeq = 0
-    if (target && this.hasLiveSubscribers()) {
-      this.ensureUpstream()
+    if (target) {
+      if (target.hasMjpeg) this.scaler.warmup()
+      if (this.hasLiveSubscribers()) this.ensureUpstream()
     }
     return this.state()
   }
@@ -327,7 +332,15 @@ export class PreviewStreamPump {
           buf = buf.subarray(end + 2)
         }
         if (latestJpeg && latestJpeg.length > 100) {
-          this.pushFrame(latestJpeg.toString('base64'), 'image/jpeg', 'mjpeg')
+          const copy = Buffer.from(latestJpeg)
+          // Deduplicate byte-identical idle frames so static screens spend 0 posts of the 200/10s quota.
+          if (this.lastRawFrame && this.lastRawFrame.length === copy.length && this.lastRawFrame.equals(copy)) {
+            return
+          }
+          this.lastRawFrame = copy
+          this.scaler.submit(copy, (ready) => {
+            this.pushFrame(ready.toString('base64'), 'image/jpeg', 'mjpeg')
+          })
         }
       })
       res.on('end', () => {
@@ -528,11 +541,14 @@ export class PreviewStreamPump {
       this.streamReq = null
       req.destroy()
     }
+    this.scaler.stop()
+    this.lastRawFrame = null
     this.notifyWaiters()
   }
 
   close(): void {
     this.stopStream()
+    this.scaler.close()
     this.subscribers.clear()
     this.postTimestamps = []
     this.target = null
