@@ -167,7 +167,8 @@ const modeEl = document.getElementById('mode');
 const toastEl = document.getElementById('toast');
 let pollTimer = null;
 let pollInFlight = false;
-let landscape = false;
+let orientation = 'portrait';
+let appliedRotation = null;
 let toastTimer = null;
 
 function toast(msg) {
@@ -241,12 +242,65 @@ async function sendInput(payload) {
   }
 }
 
+function applyRotationLayout() {
+  const isLand = orientation !== 'portrait';
+  const needRotate =
+    isLand &&
+    !CFG.isAndroid &&
+    (!img.naturalWidth || img.naturalHeight > img.naturalWidth);
+  appliedRotation = needRotate ? orientation : null;
+  if (!needRotate) {
+    frame.style.width = '';
+    frame.style.height = '';
+    img.style.width = '';
+    img.style.height = '';
+    img.style.maxWidth = '';
+    img.style.maxHeight = '';
+    img.style.transform = '';
+    return;
+  }
+  const nw = img.naturalWidth || 390;
+  const nh = img.naturalHeight || 844;
+  const maxW = Math.max(240, window.innerWidth - 48);
+  const maxH = Math.max(200, window.innerHeight - 130);
+  // After 90deg rotation, display width is nh and display height is nw.
+  const scale = Math.min(maxW / nh, maxH / nw);
+  const dispW = Math.round(nh * scale);
+  const dispH = Math.round(nw * scale);
+  frame.style.width = dispW + 'px';
+  frame.style.height = dispH + 'px';
+  img.style.maxWidth = 'none';
+  img.style.maxHeight = 'none';
+  img.style.width = dispH + 'px';
+  img.style.height = dispW + 'px';
+  img.style.transform = orientation === 'landscape_right' ? 'rotate(-90deg)' : 'rotate(90deg)';
+}
+img.addEventListener('load', applyRotationLayout);
+window.addEventListener('resize', applyRotationLayout);
+
+function toSensorCoords(vx, vy) {
+  let rx = vx;
+  let ry = vy;
+  if (appliedRotation === 'landscape_left') {
+    rx = vy;
+    ry = 1 - vx;
+  } else if (appliedRotation === 'landscape_right') {
+    rx = 1 - vy;
+    ry = vx;
+  }
+  return {
+    x: Number(Math.max(0, Math.min(1, rx)).toFixed(4)),
+    y: Number(Math.max(0, Math.min(1, ry)).toFixed(4))
+  };
+}
+
 function normCoords(ev) {
-  const r = img.getBoundingClientRect();
+  const r = frame.getBoundingClientRect();
   if (!r.width || !r.height) return null;
-  const x = Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width));
-  const y = Math.max(0, Math.min(1, (ev.clientY - r.top) / r.height));
-  return { x: Number(x.toFixed(4)), y: Number(y.toFixed(4)), px: ev.clientX - r.left, py: ev.clientY - r.top };
+  const vx = Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width));
+  const vy = Math.max(0, Math.min(1, (ev.clientY - r.top) / r.height));
+  const s = toSensorCoords(vx, vy);
+  return { x: s.x, y: s.y, vx, vy, px: ev.clientX - r.left, py: ev.clientY - r.top };
 }
 
 function showRipple(px, py) {
@@ -319,8 +373,8 @@ img.addEventListener('wheel', (ev) => {
   if (!pt) return;
   wheelLock = true;
   const dy = ev.deltaY > 0 ? -0.32 : 0.32;
-  const y2 = Math.max(0.06, Math.min(0.94, pt.y + dy));
-  const pts = interpolateSwipe({ x: pt.x, y: pt.y }, { x: pt.x, y: Number(y2.toFixed(4)) }, 10);
+  const vy2 = Math.max(0.06, Math.min(0.94, pt.vy + dy));
+  const pts = interpolateSwipe(toSensorCoords(pt.vx, pt.vy), toSensorCoords(pt.vx, vy2), 10);
   void sendInput({ action: 'gesture', points: pts })
     .finally(() => setTimeout(() => { wheelLock = false; }, 160));
 }, { passive: false });
@@ -335,11 +389,16 @@ for (const btn of document.querySelectorAll('[data-btn]')) {
 
 const rotateBtn = document.getElementById('btn-rotate');
 if (rotateBtn) {
-  rotateBtn.addEventListener('click', () => {
-    landscape = !landscape;
-    const orientation = landscape ? 'landscape_left' : 'portrait';
-    toast('Rotate: ' + orientation);
-    void sendInput({ action: 'rotate', orientation });
+  rotateBtn.addEventListener('click', async () => {
+    const next = orientation === 'portrait' ? 'landscape_left' : 'portrait';
+    toast(next === 'portrait' ? 'Rotating to Portrait…' : 'Rotating to Landscape…');
+    const ok = await sendInput({ action: 'rotate', orientation: next });
+    if (ok) {
+      orientation = next;
+      rotateBtn.textContent = next === 'portrait' ? 'Rotate' : 'Portrait';
+      applyRotationLayout();
+      toast(next === 'portrait' ? 'Portrait' : 'Landscape');
+    }
   });
 }
 

@@ -97,6 +97,10 @@ export async function deactivate(): Promise<void> {
 }
 
 export default function activate(orca: OrcaWorkerApi): void {
+  let active = true
+  cleanups.add(() => {
+    active = false
+  })
   let focused: WorkspaceInfo | null = null
   let focusedProjects: ProjectRef[] = []
   let focusedTransport: RemoteTransportKind | undefined
@@ -1586,9 +1590,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     )
     await chmod(cli, 0o755)
     const alive = join(dir, '.alive')
+    if (!active) return
     let busy = false
     every(POLL_MS, async () => {
-      if (busy) return
+      if (!active || busy) return
       busy = true
       try {
         const now = new Date()

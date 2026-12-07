@@ -206,6 +206,9 @@ test('BridgeServer enforces token on non-loopback and authenticates RPC end-to-e
         ]
       })
       assert.equal(pumpGesture.ok, true)
+      const pumpRotate = await pump.sendInput({ action: 'rotate', orientation: 'landscape_left' })
+      assert.equal(pumpRotate.ok, true)
+      assert.equal(pump.state().orientation, 'landscape_left')
       const pumpBad = await pump.sendInput({ action: 'button', name: 'bad' })
       assert.equal(pumpBad.ok, false)
 

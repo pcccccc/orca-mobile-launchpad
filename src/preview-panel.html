@@ -104,6 +104,7 @@
   button:hover { background: var(--p-hover); }
   button:active { transform: scale(0.97); }
   button.primary { background: var(--p-accent); border-color: var(--p-accent); color: #fff; }
+  button.active { background: rgba(59,130,246,0.18); border-color: var(--p-accent); color: var(--p-text); }
   button.warn { border-color: var(--p-warn); color: var(--p-warn); }
   .type-form { display: inline-flex; align-items: center; gap: 4px; }
   .type-form input {
@@ -189,7 +190,9 @@ let current = null;
 let running = false;
 let lastSeq = 0;
 let maxChunk = 750000;
-let landscape = false;
+let orientation = 'portrait';
+let appliedRotation = null;
+let lastFrameData = null;
 let toastTimer = null;
 const frameTimes = [];
 
@@ -242,7 +245,15 @@ function applyState(s) {
     btnAux.setAttribute('data-btn', 'app_switcher');
     btnRecents.style.display = 'none';
   }
+  orientation = (s.orientation === 'landscape_left' || s.orientation === 'landscape_right') ? s.orientation : 'portrait';
+  updateRotateButton();
   btnRotate.style.display = s.osFamily === 'tvos' ? 'none' : 'inline-flex';
+}
+
+function updateRotateButton() {
+  const isLand = orientation !== 'portrait';
+  btnRotate.classList.toggle('active', isLand);
+  btnRotate.textContent = isLand ? 'Portrait' : 'Rotate';
 }
 
 function base64ToBlob(b64, mime) {
@@ -254,14 +265,34 @@ function base64ToBlob(b64, mime) {
 }
 
 async function drawBase64Frame(b64, mime) {
+  lastFrameData = { b64, mime };
   const blob = base64ToBlob(b64, mime);
   const bitmap = await createImageBitmap(blob);
   try {
-    if (canvasEl.width !== bitmap.width || canvasEl.height !== bitmap.height) {
-      canvasEl.width = bitmap.width;
-      canvasEl.height = bitmap.height;
+    // iOS Simulator (serve-sim) streams the unrotated portrait sensor buffer even in landscape.
+    // Rotate it visually onto a landscape canvas; Android streams an already-rotated buffer (w > h).
+    const needRotate =
+      orientation !== 'portrait' &&
+      bitmap.height > bitmap.width &&
+      (!current || current.platform !== 'android');
+    const targetW = needRotate ? bitmap.height : bitmap.width;
+    const targetH = needRotate ? bitmap.width : bitmap.height;
+    appliedRotation = needRotate ? orientation : null;
+    if (canvasEl.width !== targetW || canvasEl.height !== targetH) {
+      canvasEl.width = targetW;
+      canvasEl.height = targetH;
+      canvasEl.style.aspectRatio = targetW + ' / ' + targetH;
+    }
+    ctx.save();
+    if (appliedRotation === 'landscape_left') {
+      ctx.translate(targetW, 0);
+      ctx.rotate(Math.PI / 2);
+    } else if (appliedRotation === 'landscape_right') {
+      ctx.translate(0, targetH);
+      ctx.rotate(-Math.PI / 2);
     }
     ctx.drawImage(bitmap, 0, 0);
+    ctx.restore();
   } finally {
     bitmap.close();
   }
@@ -380,12 +411,29 @@ async function sendInput(payload) {
   }
 }
 
+function toSensorCoords(vx, vy) {
+  let rx = vx;
+  let ry = vy;
+  if (appliedRotation === 'landscape_left') {
+    rx = vy;
+    ry = 1 - vx;
+  } else if (appliedRotation === 'landscape_right') {
+    rx = 1 - vy;
+    ry = vx;
+  }
+  return {
+    x: Number(Math.max(0, Math.min(1, rx)).toFixed(4)),
+    y: Number(Math.max(0, Math.min(1, ry)).toFixed(4))
+  };
+}
+
 function normCoords(ev) {
   const r = canvasEl.getBoundingClientRect();
   if (!r.width || !r.height) return null;
-  const x = Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width));
-  const y = Math.max(0, Math.min(1, (ev.clientY - r.top) / r.height));
-  return { x: Number(x.toFixed(4)), y: Number(y.toFixed(4)), px: ev.clientX - r.left, py: ev.clientY - r.top };
+  const vx = Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width));
+  const vy = Math.max(0, Math.min(1, (ev.clientY - r.top) / r.height));
+  const s = toSensorCoords(vx, vy);
+  return { x: s.x, y: s.y, vx, vy, px: ev.clientX - r.left, py: ev.clientY - r.top };
 }
 
 function showRipple(px, py) {
@@ -467,8 +515,10 @@ canvasEl.addEventListener('wheel', (ev) => {
   if (!pt) return;
   wheelLock = true;
   const dy = ev.deltaY > 0 ? -0.32 : 0.32;
-  const y2 = Math.max(0.06, Math.min(0.94, pt.y + dy));
-  const pts = interpolateSwipe({ x: pt.x, y: pt.y }, { x: pt.x, y: Number(y2.toFixed(4)) }, 10);
+  const vy2 = Math.max(0.06, Math.min(0.94, pt.vy + dy));
+  const p1 = toSensorCoords(pt.vx, pt.vy);
+  const p2 = toSensorCoords(pt.vx, vy2);
+  const pts = interpolateSwipe(p1, p2, 10);
   void sendInput({ action: 'gesture', points: pts })
     .finally(() => setTimeout(() => { wheelLock = false; }, 180));
 }, { passive: false });
@@ -481,11 +531,18 @@ for (const btn of document.querySelectorAll('[data-btn]')) {
   });
 }
 
-btnRotate.addEventListener('click', () => {
-  landscape = !landscape;
-  const orientation = landscape ? 'landscape_left' : 'portrait';
-  toast('Rotate: ' + orientation);
-  void sendInput({ action: 'rotate', orientation });
+btnRotate.addEventListener('click', async () => {
+  const next = orientation === 'portrait' ? 'landscape_left' : 'portrait';
+  toast(next === 'portrait' ? 'Rotating to Portrait…' : 'Rotating to Landscape…');
+  const ok = await sendInput({ action: 'rotate', orientation: next });
+  if (ok) {
+    orientation = next;
+    updateRotateButton();
+    if (lastFrameData) {
+      void drawBase64Frame(lastFrameData.b64, lastFrameData.mime).catch(() => undefined);
+    }
+    toast(next === 'portrait' ? 'Portrait' : 'Landscape');
+  }
 });
 
 document.getElementById('type-form').addEventListener('submit', (ev) => {

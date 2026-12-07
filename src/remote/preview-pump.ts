@@ -16,6 +16,8 @@ export type PreviewTarget = {
   workspaceId: string
 }
 
+export type PreviewOrientation = 'portrait' | 'landscape_left' | 'landscape_right'
+
 export type PreviewPanelState = {
   active: boolean
   deviceName?: string
@@ -23,6 +25,7 @@ export type PreviewPanelState = {
   platform?: Platform
   osFamily?: AppleOsFamily
   mode?: 'mjpeg' | 'snapshot'
+  orientation?: PreviewOrientation
   previewUrl?: string
   error?: string
 }
@@ -56,6 +59,7 @@ export class PreviewStreamPump {
   private target: PreviewTarget | null = null
   private streamReq: ClientRequest | null = null
   private mode: 'mjpeg' | 'snapshot' = 'mjpeg'
+  private orientation: PreviewOrientation = 'portrait'
   private seq = 0
   private frames = new Map<number, CachedFrame>()
   private lastError: string | undefined
@@ -70,6 +74,7 @@ export class PreviewStreamPump {
     this.frames.clear()
     this.lastError = undefined
     this.mode = target?.hasMjpeg ? 'mjpeg' : 'snapshot'
+    this.orientation = 'portrait'
     return this.state()
   }
 
@@ -82,6 +87,7 @@ export class PreviewStreamPump {
       platform: this.target.platform,
       ...(this.target.osFamily ? { osFamily: this.target.osFamily } : {}),
       mode: this.mode,
+      orientation: this.orientation,
       previewUrl: this.target.previewUrl,
       ...(this.lastError ? { error: this.lastError } : {})
     }
@@ -275,6 +281,14 @@ export class PreviewStreamPump {
       if (payload.action === 'unblock') {
         this.stopStream()
         this.mode = this.target.hasMjpeg ? 'mjpeg' : 'snapshot'
+      }
+      if (
+        payload.action === 'rotate' &&
+        (payload.orientation === 'portrait' ||
+          payload.orientation === 'landscape_left' ||
+          payload.orientation === 'landscape_right')
+      ) {
+        this.orientation = payload.orientation
       }
       return { ok: true }
     } catch (e) {
