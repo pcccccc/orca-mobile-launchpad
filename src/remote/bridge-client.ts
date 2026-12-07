@@ -116,7 +116,13 @@ export class BridgeClient implements RemoteBackend {
   }
 
   async preparePreview(request: RemotePreviewRequest): Promise<RemotePreviewResult> {
-    const res = await this.rpc<{ attached: boolean; previewPath: string; hasMjpeg: boolean; message?: string }>(
+    const res = await this.rpc<{
+      attached: boolean
+      previewPath: string
+      hasMjpeg: boolean
+      orientation?: RemotePreviewResult['orientation']
+      message?: string
+    }>(
       'preview.prepare',
       request as unknown as Record<string, unknown>,
       45_000
@@ -125,6 +131,7 @@ export class BridgeClient implements RemoteBackend {
       attached: res.attached,
       previewUrl: `${this.baseUrl}${res.previewPath}`,
       hasMjpeg: res.hasMjpeg,
+      ...(res.orientation ? { orientation: res.orientation } : {}),
       ...(res.message ? { message: res.message } : {})
     }
   }

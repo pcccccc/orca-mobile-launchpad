@@ -18,6 +18,7 @@ export type PreviewTarget = {
   osFamily?: AppleOsFamily
   udid: string
   workspaceId: string
+  orientation?: PreviewOrientation
 }
 
 export type PreviewOrientation = 'portrait' | 'landscape_left' | 'landscape_right'
@@ -164,6 +165,7 @@ export class PreviewStreamPump {
   }
 
   setTarget(target: PreviewTarget | null): PreviewPanelState {
+    const sameDevice = Boolean(target && this.target && target.udid === this.target.udid && target.host === this.target.host)
     this.stopStream()
     this.target = target
     this.seq = 0
@@ -171,9 +173,15 @@ export class PreviewStreamPump {
     this.lastRawFrame = null
     this.lastError = undefined
     this.mode = target?.hasMjpeg ? 'mjpeg' : 'snapshot'
-    this.orientation = 'portrait'
-    this.hingeAngle = 180
-    this.appearance = 'light'
+    if (target?.orientation) {
+      this.orientation = target.orientation
+    } else if (!sameDevice) {
+      this.orientation = 'portrait'
+    }
+    if (!sameDevice) {
+      this.hingeAngle = 180
+      this.appearance = 'light'
+    }
     for (const sub of this.subscribers.values()) sub.lastPushedSeq = 0
     if (target) {
       if (target.hasMjpeg) this.scaler.warmup()

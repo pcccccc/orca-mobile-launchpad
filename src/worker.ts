@@ -1322,6 +1322,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         host: env.name,
         platform: dest.platform,
         ...(dest.osFamily ? { osFamily: dest.osFamily } : {}),
+        ...(prep.orientation ? { orientation: prep.orientation } : {}),
         udid: dest.udid,
         workspaceId: workspace.id
       })

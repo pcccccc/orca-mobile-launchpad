@@ -10,10 +10,13 @@ export type RemotePreviewRequest = {
   osFamily?: AppleOsFamily
 }
 
+export type RemotePreviewOrientation = 'portrait' | 'landscape_left' | 'landscape_right'
+
 export type RemotePreviewResult = {
   attached: boolean
   previewUrl: string
   hasMjpeg: boolean
+  orientation?: RemotePreviewOrientation
   message?: string
 }
 

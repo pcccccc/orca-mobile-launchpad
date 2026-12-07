@@ -804,10 +804,14 @@ function updateFpsLabel(mode) {
 }
 
 function updateRotateButtons() {
-  const isLand = orientation !== 'portrait';
+  const isRotated = orientation !== 'portrait';
+  const duoInner = Boolean(current && current.isFoldable && lastDuoInner);
+  const tip = duoInner
+    ? (isRotated ? 'Rotate to Landscape' : 'Rotate to Portrait')
+    : (isRotated ? 'Rotate to Portrait' : 'Rotate to Landscape');
   for (const el of document.querySelectorAll('[data-action="rotate"]')) {
-    el.classList.toggle('active', isLand);
-    el.setAttribute('data-tip', isLand ? 'Rotate to Portrait' : 'Rotate');
+    el.classList.toggle('active', isRotated);
+    el.setAttribute('data-tip', tip);
   }
 }
 
@@ -1018,9 +1022,11 @@ if (typeof ResizeObserver !== 'undefined') {
 window.addEventListener('resize', fitCanvas);
 
 async function drawBase64Frame(b64, mime, duoInner) {
+  const prevDuoInner = lastDuoInner;
   const isInner = typeof duoInner === 'boolean' ? duoInner : lastDuoInner;
   lastDuoInner = isInner;
   lastFrameData = { b64, mime, duoInner: isInner };
+  if (prevDuoInner !== isInner) updateRotateButtons();
   if (current && current.isFoldable) {
     if (!isInner && hingeAngle > 15) updateHingeUI(0);
     else if (isInner && hingeAngle <= 15) updateHingeUI(180);
@@ -1403,8 +1409,16 @@ for (const btn of document.querySelectorAll('[data-btn]')) {
 
 for (const btn of document.querySelectorAll('[data-action="rotate"]')) {
   btn.addEventListener('click', async () => {
-    const next = orientation === 'portrait' ? 'landscape_left' : 'portrait';
-    toast(next === 'portrait' ? 'Portrait' : 'Landscape');
+    const duoInner = Boolean(current && current.isFoldable && lastDuoInner);
+    // On iPhone Duo inner display, `portrait` is Inner Landscape (951x669) and `landscape_right`
+    // is Inner Portrait (669x951) with 0° upright raw frames and 1:1 touch coordinates.
+    const next = orientation === 'portrait'
+      ? (duoInner ? 'landscape_right' : 'landscape_left')
+      : 'portrait';
+    const label = duoInner
+      ? (next === 'portrait' ? 'Landscape' : 'Portrait')
+      : (next === 'portrait' ? 'Portrait' : 'Landscape');
+    toast(label);
     const ok = await sendInput({ action: 'rotate', orientation: next });
     if (ok) {
       orientation = next;

@@ -30,6 +30,7 @@ import { followCommand, isAlive, readFileTail, stopProcessGroup, workDir } from 
 import { isActive, type AppleOsFamily, type Device, type Platform, type RunPhase } from '../types'
 import { renderPreviewHtml } from './preview-page'
 import type {
+  RemotePreviewOrientation,
   RemotePreviewRequest,
   RemoteRunPollResult,
   RemoteRunStartRequest,
@@ -416,6 +417,53 @@ async function dispatchPreviewInput(session: PreviewSession, body: Record<string
   throw Object.assign(new Error(`Unknown input action: ${action}`), { status: 400 })
 }
 
+/** Reads PNG width/height from its 24-byte IHDR header without decoding pixels. */
+function readPngSize(buf: Buffer): { width: number; height: number } | null {
+  if (buf.length < 24 || buf[0] !== 0x89 || buf[1] !== 0x50 || buf[2] !== 0x4e || buf[3] !== 0x47) return null
+  return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) }
+}
+
+/** Detects the live orientation of an iOS simulator so the preview canvas stays synced with its
+ *  raw MJPEG stream even across plugin restarts, relaunches, or external rotations. */
+async function detectIosSimulatorOrientation(
+  session: PreviewSession,
+  cached: RemotePreviewOrientation | undefined
+): Promise<RemotePreviewOrientation | undefined> {
+  if (process.platform !== 'darwin' || session.platform !== 'ios' || session.osFamily === 'tvos') {
+    return cached
+  }
+  if (process.env.MOBILE_LAUNCHPAD_DISABLE_ORCA_CLI === '1') return cached
+  let dim: { width: number; height: number } | null = null
+  try {
+    dim = readPngSize(await captureFramePng(session))
+  } catch {
+    return cached
+  }
+  if (!dim) return cached
+
+  const isFoldable = /\bduo\b|\bfold\b/i.test(session.name)
+  const isDuoInner = isFoldable && Math.max(dim.width, dim.height) >= 2400
+  if (isDuoInner) {
+    // iPhone Duo inner display: simctl PNG is 2853x2007 in `portrait` (Inner Landscape)
+    // and 2007x2853 in `landscape_left` (180° raw) or `landscape_right` (0° raw).
+    if (dim.width > dim.height) return 'portrait'
+    if (cached === 'landscape_left' || cached === 'landscape_right') return cached
+    // Inner Portrait with unknown polarity after a cold start: normalize to `landscape_right`
+    // (same 669x951 Inner Portrait layout, guaranteed 0° upright raw MJPEG).
+    const orcaBin = resolveOrcaBinary()
+    await runOrcaEmulatorCmd(
+      orcaBin,
+      ['emulator', 'rotate', 'landscape_right', '--device', session.udid, '--worktree', `id:${session.workspaceId}`, '--json'],
+      8_000
+    ).catch(() => undefined)
+    return 'landscape_right'
+  }
+
+  if (dim.height >= dim.width) return 'portrait'
+  if (cached === 'landscape_left' || cached === 'landscape_right') return cached
+  return 'landscape_left'
+}
+
 /** Starts the authenticated HTTP JSON-RPC Bridge Server on this host. */
 export async function startBridgeServer(config: BridgeServerConfig): Promise<BridgeServerHandle> {
   const bind = config.bind.trim() || '0.0.0.0'
@@ -424,6 +472,7 @@ export async function startBridgeServer(config: BridgeServerConfig): Promise<Bri
   }
 
   const previewSessions = new Map<string, PreviewSession>()
+  const orientationByUdid = new Map<string, RemotePreviewOrientation>()
   const activeUpstreams = new Set<{ destroy(): void }>()
 
   function pruneSessions(): void {
@@ -579,11 +628,14 @@ export async function startBridgeServer(config: BridgeServerConfig): Promise<Bri
         }
         const attached = await attachLocalEmulatorStream(req.udid, req.workspaceId)
         const session = findOrCreateSession(req, attached.streamUrl)
+        const orientation = await detectIosSimulatorOrientation(session, orientationByUdid.get(session.udid))
+        if (orientation) orientationByUdid.set(session.udid, orientation)
         return {
           attached: attached.attached || Boolean(session.streamUrl),
           ticket: session.ticket,
           previewPath: `/preview/${session.ticket}`,
           hasMjpeg: Boolean(session.streamUrl),
+          ...(orientation ? { orientation } : {}),
           ...(attached.message && !session.streamUrl ? { message: attached.message } : {})
         }
       }
@@ -695,6 +747,12 @@ export async function startBridgeServer(config: BridgeServerConfig): Promise<Bri
       const text = await readBody(req)
       const parsed = JSON.parse(text || '{}') as Record<string, unknown>
       await dispatchPreviewInput(session, parsed)
+      if (parsed.action === 'rotate' && typeof parsed.orientation === 'string') {
+        const o = parsed.orientation
+        if (o === 'portrait' || o === 'landscape_left' || o === 'landscape_right') {
+          orientationByUdid.set(session.udid, o)
+        }
+      }
       sendJson(res, 200, { ok: true })
       return true
     }

@@ -230,6 +230,36 @@ test('BridgeServer enforces token on non-loopback and authenticates RPC end-to-e
       assert.equal(pumpRotate.ok, true)
       assert.equal(pump.state().orientation, 'landscape_left')
       assert.equal(pump.state().isFoldable, true)
+      // Bridge remembers orientation per UDID across preparePreview calls, and PreviewStreamPump
+      // preserves orientation when reconnecting to the same device instead of resetting to portrait.
+      const prepAfterRotate = await client.preparePreview({
+        udid: 'DUO-1',
+        workspaceId: 'ws-remote',
+        name: 'iPhone Duo',
+        platform: 'ios'
+      })
+      assert.equal(prepAfterRotate.orientation, 'landscape_left')
+      const reconnected = pump.setTarget({
+        previewUrl: prepAfterRotate.previewUrl,
+        hasMjpeg: false,
+        deviceName: 'iPhone Duo',
+        host: '10.55.0.2',
+        platform: 'ios',
+        udid: 'DUO-1',
+        workspaceId: 'ws-remote'
+      })
+      assert.equal(reconnected.orientation, 'landscape_left')
+      const synced = pump.setTarget({
+        previewUrl: prepAfterRotate.previewUrl,
+        hasMjpeg: false,
+        deviceName: 'iPhone Duo',
+        host: '10.55.0.2',
+        platform: 'ios',
+        udid: 'DUO-1',
+        workspaceId: 'ws-remote',
+        orientation: 'landscape_right'
+      })
+      assert.equal(synced.orientation, 'landscape_right')
       const pumpFold = await pump.sendInput({ action: 'fold', angle: 120 })
       assert.equal(pumpFold.ok, true)
       assert.equal(pump.state().hingeAngle, 120)
