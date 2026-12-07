@@ -1,13 +1,20 @@
 // HTTP JSON-RPC Bridge Server: when enabled on a remote Mac/Linux Orca host (such as 10.55.0.2),
-// lets a local Orca Desktop's Mobile Launchpad discover projects/devices and run builds natively
-// on the remote host without needing SSH.
-import { createHash, timingSafeEqual } from 'node:crypto'
+// lets a local Orca Desktop's Mobile Launchpad discover projects/devices, run builds natively,
+// and view + control live remote simulators/emulators in an interactive preview stream.
+import { spawn } from 'node:child_process'
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { readFile, realpath, writeFile } from 'node:fs/promises'
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import {
+  createServer,
+  request as httpRequest,
+  type IncomingMessage,
+  type Server,
+  type ServerResponse
+} from 'node:http'
 import { homedir, hostname } from 'node:os'
 import { join, resolve } from 'node:path'
-import { createSimulator } from '../platforms/ios'
-import { extractBuildErrors, logTail } from '../platforms/ios-parse'
+import { exec } from '../exec'
+import { resolveOrcaBinary } from '../orca-cli'
 import {
   findProjects,
   listConfigurations,
@@ -16,9 +23,18 @@ import {
   startRun,
   summarizeCrashFile
 } from '../platforms'
+import { sdkDir } from '../platforms/android'
+import { createSimulator } from '../platforms/ios'
+import { extractBuildErrors, logTail } from '../platforms/ios-parse'
 import { followCommand, isAlive, stopProcessGroup, workDir } from '../platforms/runner'
-import type { Device, Platform, RunPhase } from '../types'
-import type { RemoteRunPollResult, RemoteRunStartRequest, RemoteRunStartResult } from './types'
+import type { AppleOsFamily, Device, Platform, RunPhase } from '../types'
+import { renderPreviewHtml } from './preview-page'
+import type {
+  RemotePreviewRequest,
+  RemoteRunPollResult,
+  RemoteRunStartRequest,
+  RemoteRunStartResult
+} from './types'
 
 export type BridgeServerConfig = {
   bind: string
@@ -34,8 +50,20 @@ export type BridgeServerHandle = {
   close(): Promise<void>
 }
 
+type PreviewSession = {
+  ticket: string
+  udid: string
+  workspaceId: string
+  name: string
+  platform: Platform
+  osFamily?: AppleOsFamily
+  streamUrl?: string
+  createdAt: number
+}
+
 const MAX_BODY_BYTES = 1024 * 1024 // 1 MiB
 const DEFAULT_MAX_LOG_BYTES = 512 * 1024
+const PREVIEW_TTL_MS = 12 * 60 * 60 * 1000 // 12 hours
 
 function isLoopback(bind: string): boolean {
   return bind === '127.0.0.1' || bind === 'localhost' || bind === '::1'
@@ -91,106 +119,171 @@ async function isAllowedLogPath(filePath: string): Promise<boolean> {
   return allowedRoots.some((root) => target === root || target.startsWith(`${root}/`))
 }
 
-async function dispatch(method: string, params: Record<string, unknown>): Promise<unknown> {
-  switch (method) {
-    case 'projects.find': {
-      const root = String(params.root ?? '')
-      if (!root) throw Object.assign(new Error('root is required'), { status: 400 })
-      return { projects: await findProjects(root) }
-    }
-    case 'targets.list': {
-      const platform = params.platform as Platform
-      const project = String(params.project ?? '')
-      if (!project) throw Object.assign(new Error('project is required'), { status: 400 })
-      return listTargets(platform, project)
-    }
-    case 'configurations.list': {
-      const platform = params.platform as Platform
-      const project = String(params.project ?? '')
-      const target = typeof params.target === 'string' ? params.target : undefined
-      return { configurations: await listConfigurations(platform, project, target) }
-    }
-    case 'devices.list': {
-      return listDevices()
-    }
-    case 'simulator.create': {
-      const name = String(params.name ?? '')
-      const base = params.base as Device
-      if (!name || !base) throw Object.assign(new Error('name and base are required'), { status: 400 })
-      return { udid: await createSimulator(name, base) }
-    }
-    case 'run.start': {
-      const req = params as unknown as RemoteRunStartRequest
-      const statusFile = await fileFor(req.workspacePath, 'status')
-      const logFile = await fileFor(req.workspacePath, 'build')
-      const outFile = await fileFor(req.workspacePath, 'out')
-      await writeFile(statusFile, 'preparing\n', 'utf8')
-      const pid = await startRun(
-        {
-          platform: req.platform,
-          config: req.config,
-          statusFile,
-          logFile,
-          openEmulator: req.openEmulator ?? true,
-          worktreeId: req.workspaceId
-        },
-        outFile
-      )
-      const follow = await followCommand(outFile, pid)
-      const result: RemoteRunStartResult = { pid, statusFile, logFile, outFile, followCommand: follow }
-      return result
-    }
-    case 'run.poll': {
-      const pid = typeof params.pid === 'number' ? params.pid : undefined
-      const statusFile = String(params.statusFile ?? '')
-      const logPath = typeof params.logPath === 'string' ? params.logPath : undefined
-      const lastRaw = typeof params.lastRaw === 'string' ? params.lastRaw : ''
-      const rawStatus = statusFile ? (await readFile(statusFile, 'utf8').catch(() => '')).trim() : ''
-      const alive = pid ? isAlive(pid) : false
-      const result: RemoteRunPollResult = { alive, rawStatus }
-      if (rawStatus && rawStatus !== lastRaw) {
-        const [word, ...rest] = rawStatus.split(':')
-        const phase = word as RunPhase
-        const detail = rest.join(':') || undefined
-        if (phase === 'failed' && logPath) {
-          const log = await readFile(logPath, 'utf8').catch(() => '')
-          if (log) {
-            result.errors = extractBuildErrors(log)
-            result.logTail = logTail(log)
-          }
-        } else if (phase === 'crashed' && detail) {
-          result.crashPath = detail
-          const text = await readFile(detail, 'utf8').catch(() => '')
-          if (text) {
-            try {
-              const { title, summary } = summarizeCrashFile(detail, text)
-              result.crashTitle = title
-              result.crashSummary = summary.slice(0, 12_000)
-            } catch {
-              // Keep crashPath even if report format is unrecognized.
-            }
-          }
+/** Captures raw binary stdout from a short command (used for PNG screenshots). */
+function execBinary(file: string, args: string[], timeoutMs = 10_000): Promise<Buffer> {
+  return new Promise((resolveBin, rejectBin) => {
+    const child = spawn(file, args, { stdio: ['ignore', 'pipe', 'pipe'] })
+    const chunks: Buffer[] = []
+    const errChunks: Buffer[] = []
+    let settled = false
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      child.kill('SIGKILL')
+      rejectBin(new Error(`${file} timed out`))
+    }, timeoutMs)
+    ;(timer as { unref?: () => void }).unref?.()
+    child.stdout.on('data', (c: Buffer) => chunks.push(c))
+    child.stderr.on('data', (c: Buffer) => errChunks.push(c))
+    child.on('error', (err) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      rejectBin(err)
+    })
+    child.on('close', (code) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      if (code === 0) resolveBin(Buffer.concat(chunks))
+      else rejectBin(new Error(Buffer.concat(errChunks).toString('utf8').trim() || `${file} exited ${code}`))
+    })
+  })
+}
+
+/** Attaches the simulator/emulator on this host via `orca emulator attach` and returns its local streamUrl. */
+async function attachLocalEmulatorStream(
+  udid: string,
+  workspaceId: string
+): Promise<{ attached: boolean; streamUrl?: string; message?: string }> {
+  if (process.env.MOBILE_LAUNCHPAD_DISABLE_ORCA_CLI === '1') {
+    return { attached: true }
+  }
+  const orcaBin = resolveOrcaBinary()
+  try {
+    const { stdout } = await exec(
+      orcaBin,
+      ['emulator', 'attach', udid, '--worktree', `id:${workspaceId}`, '--json'],
+      { timeoutMs: 40_000 }
+    )
+    const start = stdout.indexOf('{')
+    if (start >= 0) {
+      const parsed = JSON.parse(stdout.slice(start)) as {
+        ok?: boolean
+        result?: { attached?: boolean; info?: { streamUrl?: string } }
+        error?: { message?: string }
+      }
+      if (parsed.ok !== false) {
+        return {
+          attached: parsed.result?.attached ?? true,
+          streamUrl: parsed.result?.info?.streamUrl
         }
       }
-      return result
+      return { attached: false, message: parsed.error?.message }
     }
-    case 'run.stop': {
-      const pid = Number(params.pid)
-      if (Number.isFinite(pid) && pid > 0) stopProcessGroup(pid)
-      return { stopped: true }
-    }
-    case 'log.read': {
-      const filePath = String(params.path ?? '')
-      const maxBytes = Math.min(Number(params.maxBytes) || DEFAULT_MAX_LOG_BYTES, 2 * 1024 * 1024)
-      if (!filePath || !(await isAllowedLogPath(filePath))) {
-        throw Object.assign(new Error('Path is outside Mobile Launchpad logs'), { status: 403 })
+    return { attached: true }
+  } catch (e) {
+    // Check if an existing helper session is already streaming for this UDID.
+    try {
+      const { stdout } = await exec(orcaBin, ['emulator', 'list', '--worktree', 'all', '--json'], { timeoutMs: 8_000 })
+      const start = stdout.indexOf('{')
+      if (start >= 0) {
+        const parsed = JSON.parse(stdout.slice(start)) as {
+          result?: { sessions?: { deviceUdid?: string; streamUrl?: string }[] }
+        }
+        const hit = parsed.result?.sessions?.find((s) => s.deviceUdid === udid && s.streamUrl)
+        if (hit?.streamUrl) return { attached: true, streamUrl: hit.streamUrl }
       }
-      const content = await readFile(filePath, 'utf8')
-      return { content: content.length > maxBytes ? content.slice(-maxBytes) : content }
+    } catch {
+      // Ignore fallback lookup failure.
     }
-    default:
-      throw Object.assign(new Error(`Unknown bridge method: ${method}`), { status: 404 })
+    return { attached: false, message: (e as Error).message }
   }
+}
+
+async function resolveAndroidSerial(udidOrAvd: string): Promise<string> {
+  const adb = join(sdkDir(), 'platform-tools/adb')
+  if (udidOrAvd.startsWith('emulator-') || udidOrAvd.includes(':') || !udidOrAvd.includes('_')) {
+    return udidOrAvd
+  }
+  try {
+    const { stdout } = await exec(adb, ['devices'], { timeoutMs: 5_000 })
+    for (const line of stdout.split('\n')) {
+      const m = /^(emulator-\d+)\s+device/.exec(line.trim())
+      if (!m) continue
+      const { stdout: avdOut } = await exec(adb, ['-s', m[1]!, 'emu', 'avd', 'name'], { timeoutMs: 3_000 }).catch(
+        () => ({ stdout: '' })
+      )
+      if (avdOut.trim().split('\n')[0]?.trim() === udidOrAvd) return m[1]!
+    }
+  } catch {
+    // Fall through to raw id.
+  }
+  return udidOrAvd
+}
+
+async function captureFramePng(session: PreviewSession): Promise<Buffer> {
+  if (session.platform === 'android') {
+    const adb = join(sdkDir(), 'platform-tools/adb')
+    const serial = await resolveAndroidSerial(session.udid)
+    return execBinary(adb, ['-s', serial, 'exec-out', 'screencap', '-p'], 10_000)
+  }
+  return execBinary('xcrun', ['simctl', 'io', session.udid, 'screenshot', '--type=png', '-'], 10_000)
+}
+
+const ALLOWED_BUTTONS = new Set(['home', 'side_button', 'app_switcher', 'swipe_home', 'lock', 'back', 'recents', 'power', 'volume_up', 'volume_down'])
+const ALLOWED_ORIENTATIONS = new Set(['portrait', 'landscape_left', 'landscape_right', 'portrait_upside_down'])
+
+async function dispatchPreviewInput(session: PreviewSession, body: Record<string, unknown>): Promise<void> {
+  const orcaBin = resolveOrcaBinary()
+  const scope = ['--device', session.udid, '--worktree', `id:${session.workspaceId}`, '--json']
+  const runOrca = (args: string[]) =>
+    process.env.MOBILE_LAUNCHPAD_DISABLE_ORCA_CLI === '1'
+      ? Promise.resolve()
+      : exec(orcaBin, args, { timeoutMs: 10_000 }).then(() => undefined)
+  const action = String(body.action ?? '')
+  if (action === 'tap') {
+    const x = Math.max(0, Math.min(1, Number(body.x)))
+    const y = Math.max(0, Math.min(1, Number(body.y)))
+    if (!Number.isFinite(x) || !Number.isFinite(y)) throw Object.assign(new Error('Invalid tap coords'), { status: 400 })
+    await runOrca(['emulator', 'tap', String(x), String(y), ...scope])
+    return
+  }
+  if (action === 'gesture') {
+    const rawPts = Array.isArray(body.points) ? body.points : []
+    const pts = rawPts
+      .slice(0, 64)
+      .map((p) => {
+        const obj = p as Record<string, unknown>
+        return {
+          x: Math.max(0, Math.min(1, Number(obj.x))),
+          y: Math.max(0, Math.min(1, Number(obj.y)))
+        }
+      })
+      .filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y))
+    if (pts.length < 2) throw Object.assign(new Error('Gesture requires at least 2 points'), { status: 400 })
+    await runOrca(['emulator', 'gesture', JSON.stringify(pts), ...scope])
+    return
+  }
+  if (action === 'type') {
+    const text = String(body.text ?? '')
+    if (!text) return
+    await runOrca(['emulator', 'type', text, ...scope])
+    return
+  }
+  if (action === 'button') {
+    const name = String(body.name ?? '')
+    if (!ALLOWED_BUTTONS.has(name)) throw Object.assign(new Error(`Unsupported button: ${name}`), { status: 400 })
+    await runOrca(['emulator', 'button', name, ...scope])
+    return
+  }
+  if (action === 'rotate') {
+    const orientation = String(body.orientation ?? '')
+    if (!ALLOWED_ORIENTATIONS.has(orientation)) throw Object.assign(new Error(`Unsupported orientation: ${orientation}`), { status: 400 })
+    await runOrca(['emulator', 'rotate', orientation, ...scope])
+    return
+  }
+  throw Object.assign(new Error(`Unknown input action: ${action}`), { status: 400 })
 }
 
 /** Starts the authenticated HTTP JSON-RPC Bridge Server on this host. */
@@ -199,9 +292,259 @@ export async function startBridgeServer(config: BridgeServerConfig): Promise<Bri
   if (!config.token && !isLoopback(bind)) {
     throw new Error('Bridge Server requires a non-empty token when listening on a non-loopback address')
   }
+
+  const previewSessions = new Map<string, PreviewSession>()
+  const activeUpstreams = new Set<{ destroy(): void }>()
+
+  function pruneSessions(): void {
+    const cutoff = Date.now() - PREVIEW_TTL_MS
+    for (const [ticket, s] of previewSessions) {
+      if (s.createdAt < cutoff) previewSessions.delete(ticket)
+    }
+  }
+
+  function findOrCreateSession(
+    req: RemotePreviewRequest,
+    streamUrl: string | undefined
+  ): PreviewSession {
+    pruneSessions()
+    for (const existing of previewSessions.values()) {
+      if (existing.udid === req.udid && existing.workspaceId === req.workspaceId) {
+        existing.createdAt = Date.now()
+        if (req.name) existing.name = req.name
+        if (streamUrl) existing.streamUrl = streamUrl
+        return existing
+      }
+    }
+    const ticket = randomBytes(24).toString('base64url')
+    const session: PreviewSession = {
+      ticket,
+      udid: req.udid,
+      workspaceId: req.workspaceId,
+      name: req.name || req.udid,
+      platform: req.platform,
+      ...(req.osFamily ? { osFamily: req.osFamily } : {}),
+      ...(streamUrl ? { streamUrl } : {}),
+      createdAt: Date.now()
+    }
+    previewSessions.set(ticket, session)
+    return session
+  }
+
+  async function dispatch(method: string, params: Record<string, unknown>): Promise<unknown> {
+    switch (method) {
+      case 'projects.find': {
+        const root = String(params.root ?? '')
+        if (!root) throw Object.assign(new Error('root is required'), { status: 400 })
+        return { projects: await findProjects(root) }
+      }
+      case 'targets.list': {
+        const platform = params.platform as Platform
+        const project = String(params.project ?? '')
+        if (!project) throw Object.assign(new Error('project is required'), { status: 400 })
+        return listTargets(platform, project)
+      }
+      case 'configurations.list': {
+        const platform = params.platform as Platform
+        const project = String(params.project ?? '')
+        const target = typeof params.target === 'string' ? params.target : undefined
+        return { configurations: await listConfigurations(platform, project, target) }
+      }
+      case 'devices.list': {
+        return listDevices()
+      }
+      case 'simulator.create': {
+        const name = String(params.name ?? '')
+        const base = params.base as Device
+        if (!name || !base) throw Object.assign(new Error('name and base are required'), { status: 400 })
+        return { udid: await createSimulator(name, base) }
+      }
+      case 'run.start': {
+        const req = params as unknown as RemoteRunStartRequest
+        const statusFile = await fileFor(req.workspacePath, 'status')
+        const logFile = await fileFor(req.workspacePath, 'build')
+        const outFile = await fileFor(req.workspacePath, 'out')
+        await writeFile(statusFile, 'preparing\n', 'utf8')
+        const pid = await startRun(
+          {
+            platform: req.platform,
+            config: req.config,
+            statusFile,
+            logFile,
+            openEmulator: req.openEmulator ?? true,
+            worktreeId: req.workspaceId
+          },
+          outFile
+        )
+        const follow = await followCommand(outFile, pid)
+        const result: RemoteRunStartResult = { pid, statusFile, logFile, outFile, followCommand: follow }
+        return result
+      }
+      case 'run.poll': {
+        const pid = typeof params.pid === 'number' ? params.pid : undefined
+        const statusFile = String(params.statusFile ?? '')
+        const logPath = typeof params.logPath === 'string' ? params.logPath : undefined
+        const lastRaw = typeof params.lastRaw === 'string' ? params.lastRaw : ''
+        const rawStatus = statusFile ? (await readFile(statusFile, 'utf8').catch(() => '')).trim() : ''
+        const alive = pid ? isAlive(pid) : false
+        const result: RemoteRunPollResult = { alive, rawStatus }
+        if (rawStatus && rawStatus !== lastRaw) {
+          const [word, ...rest] = rawStatus.split(':')
+          const phase = word as RunPhase
+          const detail = rest.join(':') || undefined
+          if (phase === 'failed' && logPath) {
+            const log = await readFile(logPath, 'utf8').catch(() => '')
+            if (log) {
+              result.errors = extractBuildErrors(log)
+              result.logTail = logTail(log)
+            }
+          } else if (phase === 'crashed' && detail) {
+            result.crashPath = detail
+            const text = await readFile(detail, 'utf8').catch(() => '')
+            if (text) {
+              try {
+                const { title, summary } = summarizeCrashFile(detail, text)
+                result.crashTitle = title
+                result.crashSummary = summary.slice(0, 12_000)
+              } catch {
+                // Keep crashPath even if report format is unrecognized.
+              }
+            }
+          }
+        }
+        return result
+      }
+      case 'run.stop': {
+        const pid = Number(params.pid)
+        if (Number.isFinite(pid) && pid > 0) stopProcessGroup(pid)
+        return { stopped: true }
+      }
+      case 'log.read': {
+        const filePath = String(params.path ?? '')
+        const maxBytes = Math.min(Number(params.maxBytes) || DEFAULT_MAX_LOG_BYTES, 2 * 1024 * 1024)
+        if (!filePath || !(await isAllowedLogPath(filePath))) {
+          throw Object.assign(new Error('Path is outside Mobile Launchpad logs'), { status: 403 })
+        }
+        const content = await readFile(filePath, 'utf8')
+        return { content: content.length > maxBytes ? content.slice(-maxBytes) : content }
+      }
+      case 'preview.prepare': {
+        const req = params as unknown as RemotePreviewRequest
+        if (!req.udid || !req.workspaceId) {
+          throw Object.assign(new Error('udid and workspaceId are required'), { status: 400 })
+        }
+        const attached = await attachLocalEmulatorStream(req.udid, req.workspaceId)
+        const session = findOrCreateSession(req, attached.streamUrl)
+        return {
+          attached: attached.attached || Boolean(session.streamUrl),
+          ticket: session.ticket,
+          previewPath: `/preview/${session.ticket}`,
+          hasMjpeg: Boolean(session.streamUrl),
+          ...(attached.message && !session.streamUrl ? { message: attached.message } : {})
+        }
+      }
+      default:
+        throw Object.assign(new Error(`Unknown bridge method: ${method}`), { status: 404 })
+    }
+  }
+
+  function proxyMjpegStream(session: PreviewSession, res: ServerResponse): void {
+    if (!session.streamUrl) {
+      sendJson(res, 503, { ok: false, error: 'MJPEG stream not attached' })
+      return
+    }
+    const upstream = httpRequest(session.streamUrl, (upRes) => {
+      if ((upRes.statusCode ?? 500) >= 400) {
+        sendJson(res, 502, { ok: false, error: `Upstream stream returned HTTP ${upRes.statusCode}` })
+        upRes.resume()
+        return
+      }
+      res.writeHead(200, {
+        'content-type': upRes.headers['content-type'] || 'multipart/x-mixed-replace; boundary=frame',
+        'cache-control': 'no-cache, no-store',
+        connection: 'keep-alive'
+      })
+      upRes.pipe(res)
+    })
+    activeUpstreams.add(upstream)
+    const cleanup = () => {
+      activeUpstreams.delete(upstream)
+      upstream.destroy()
+    }
+    upstream.on('error', () => {
+      activeUpstreams.delete(upstream)
+      if (!res.headersSent) sendJson(res, 502, { ok: false, error: 'Upstream stream disconnected' })
+      else res.end()
+    })
+    res.on('close', cleanup)
+    upstream.end()
+  }
+
+  async function handlePreviewRoute(req: IncomingMessage, res: ServerResponse, pathname: string): Promise<boolean> {
+    const match = /^\/preview\/([A-Za-z0-9_-]+)(?:\/(stream|frame\.png|input))?$/.exec(pathname)
+    if (!match) return false
+    const ticket = match[1]!
+    const sub = match[2]
+    pruneSessions()
+    const session = previewSessions.get(ticket)
+    if (!session) {
+      sendJson(res, 404, { ok: false, error: 'Preview session expired or not found' })
+      return true
+    }
+
+    if (!sub && req.method === 'GET') {
+      const html = renderPreviewHtml({
+        ticket: session.ticket,
+        name: session.name,
+        host: hostname().replace(/\.local$/, ''),
+        platform: session.platform,
+        osFamily: session.osFamily,
+        hasMjpeg: Boolean(session.streamUrl)
+      })
+      res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'no-store',
+        'content-length': Buffer.byteLength(html)
+      })
+      res.end(html)
+      return true
+    }
+
+    if (sub === 'stream' && req.method === 'GET') {
+      proxyMjpegStream(session, res)
+      return true
+    }
+
+    if (sub === 'frame.png' && req.method === 'GET') {
+      const png = await captureFramePng(session)
+      res.writeHead(200, {
+        'content-type': 'image/png',
+        'cache-control': 'no-store',
+        'content-length': png.length
+      })
+      res.end(png)
+      return true
+    }
+
+    if (sub === 'input' && req.method === 'POST') {
+      const text = await readBody(req)
+      const parsed = JSON.parse(text || '{}') as Record<string, unknown>
+      await dispatchPreviewInput(session, parsed)
+      sendJson(res, 200, { ok: true })
+      return true
+    }
+
+    sendJson(res, 405, { ok: false, error: 'Method not allowed' })
+    return true
+  }
+
   const server: Server = createServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? '/', 'http://localhost')
+      if (url.pathname.startsWith('/preview/')) {
+        const handled = await handlePreviewRoute(req, res, url.pathname)
+        if (handled) return
+      }
       if (config.token && !tokenMatches(config.token, req.headers.authorization)) {
         sendJson(res, 401, { ok: false, error: 'Invalid or missing bridge token' })
         return
@@ -225,7 +568,9 @@ export async function startBridgeServer(config: BridgeServerConfig): Promise<Bri
     } catch (e) {
       const err = e as Error & { status?: number }
       const status = typeof err.status === 'number' ? err.status : 500
-      sendJson(res, status, { ok: false, error: err.message || 'Internal bridge error' })
+      if (!res.headersSent) {
+        sendJson(res, status, { ok: false, error: err.message || 'Internal bridge error' })
+      }
     }
   })
 
@@ -247,6 +592,9 @@ export async function startBridgeServer(config: BridgeServerConfig): Promise<Bri
     port: actualPort,
     address,
     close(): Promise<void> {
+      for (const up of activeUpstreams) up.destroy()
+      activeUpstreams.clear()
+      previewSessions.clear()
       return new Promise((resolveClose) => {
         server.closeAllConnections?.()
         server.close(() => resolveClose())

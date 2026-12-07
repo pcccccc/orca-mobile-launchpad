@@ -264,6 +264,52 @@ export async function attachEmulator(options: {
   }
 }
 
+/** Opens (or reuses and focuses) an embedded Orca browser tab in the target worktree — used to
+ *  display the live interactive remote simulator preview split beside the terminal. */
+export async function openBrowserTab(options: {
+  url: string
+  workspaceId: string
+  envId?: string
+  split?: 'right' | 'left' | 'down' | 'up'
+  focus?: boolean
+  matchUrlPrefix?: string
+}): Promise<{ opened: boolean; browserPageId?: string; message?: string }> {
+  if (process.env.MOBILE_LAUNCHPAD_DISABLE_ORCA_CLI === '1') {
+    return { opened: true, message: 'Skipped in test mode' }
+  }
+  const envArgs = options.envId ? ['--environment', options.envId] : []
+  const wtArgs = ['--worktree', `id:${options.workspaceId}`]
+  try {
+    if (options.matchUrlPrefix) {
+      const listed = await runOrcaJson<{
+        tabs?: { browserPageId?: string; index?: number; url?: string }[]
+      }>(['tab', 'list', ...envArgs, ...wtArgs], 10_000).catch(() => null)
+      const hit = listed?.tabs?.find((t) => t.url?.startsWith(options.matchUrlPrefix!))
+      if (hit?.browserPageId) {
+        if (hit.url !== options.url) {
+          await runOrcaJson(['goto', ...envArgs, '--page', hit.browserPageId, '--url', options.url], 15_000)
+        }
+        if (options.focus !== false && typeof hit.index === 'number') {
+          await runOrcaJson(['tab', 'switch', ...envArgs, ...wtArgs, '--index', String(hit.index)], 10_000).catch(
+            () => undefined
+          )
+        }
+        return { opened: true, browserPageId: hit.browserPageId }
+      }
+    }
+    const createArgs = ['tab', 'create', ...envArgs, ...wtArgs, '--url', options.url]
+    if (options.split) createArgs.push('--split', options.split)
+    if (options.focus !== false) createArgs.push('--focus')
+    const created = await runOrcaJson<{
+      browserPageId?: string
+      tab?: { browserPageId?: string }
+    }>(createArgs, 20_000)
+    return { opened: true, browserPageId: created?.browserPageId ?? created?.tab?.browserPageId }
+  } catch (e) {
+    return { opened: false, message: (e as Error).message }
+  }
+}
+
 /** Parses `orca emulator devices --json` into Mobile Launchpad `Device[]` (used as a zero-config
  *  fallback when neither Bridge nor SSH is reachable on a paired remote host). */
 export function parseOrcaEmulatorDevices(raw: readonly RawEmulatorDevice[]): Device[] {

@@ -24,8 +24,8 @@ declare module 'orca' {
     'worktree.show': { input: { path: string; key?: string; terminal?: boolean }; output: { shown: boolean } }
     /** Opens the last run's build log or crash report in Console (downloads remote logs first). */
     'log.open': { input: { kind: 'build' | 'crash' }; output: { opened: boolean } }
-    /** Attaches the current (or requested) simulator/emulator/Android device to Orca's live Emulator pane. */
-    'preview.open': { input: { udid?: string }; output: { attached: boolean; message?: string } }
+    /** Attaches the current (or requested) simulator/emulator/Android device to Orca's live preview. */
+    'preview.open': { input: { udid?: string }; output: { attached: boolean; previewUrl?: string; message?: string } }
     /** Saves remote connection settings (Bridge token / URL / SSH target) and retries connecting. */
     'remote.configure': {
       input: {

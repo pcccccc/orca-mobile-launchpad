@@ -129,6 +129,49 @@ test('BridgeServer enforces token on non-loopback and authenticates RPC end-to-e
     // Path traversal outside Mobile Launchpad logs must be refused with 403.
     await assert.rejects(() => client.readFile('/etc/passwd'), /outside Mobile Launchpad logs/)
 
+    // Interactive preview session ticket: prepares URL without exposing master Bridge token.
+    const prevDisableCli = process.env.MOBILE_LAUNCHPAD_DISABLE_ORCA_CLI
+    process.env.MOBILE_LAUNCHPAD_DISABLE_ORCA_CLI = '1'
+    try {
+      const prep = await client.preparePreview({
+        udid: 'DUO-1',
+        workspaceId: 'ws-remote',
+        name: 'iPhone Duo',
+        platform: 'ios'
+      })
+      assert.equal(prep.attached, true)
+      assert.match(prep.previewUrl, /\/preview\/[A-Za-z0-9_-]+$/)
+      assert.equal(prep.previewUrl.includes('secret-token-123'), false)
+
+      const pageRes = await fetch(prep.previewUrl)
+      assert.equal(pageRes.status, 200)
+      const html = await pageRes.text()
+      assert.match(html, /iPhone Duo/)
+      assert.match(html, /Mobile Launchpad Preview/)
+
+      // Invalid preview ticket returns 404.
+      const missingRes = await fetch(`${server.address}/preview/does-not-exist`)
+      assert.equal(missingRes.status, 404)
+
+      // Valid input action succeeds; invalid button returns 400.
+      const tapRes = await fetch(`${prep.previewUrl}/input`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'tap', x: 0.5, y: 0.5 })
+      })
+      assert.equal(tapRes.status, 200)
+
+      const badBtn = await fetch(`${prep.previewUrl}/input`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'button', name: 'evil;rm -rf /' })
+      })
+      assert.equal(badBtn.status, 400)
+    } finally {
+      if (prevDisableCli === undefined) delete process.env.MOBILE_LAUNCHPAD_DISABLE_ORCA_CLI
+      else process.env.MOBILE_LAUNCHPAD_DISABLE_ORCA_CLI = prevDisableCli
+    }
+
     await client.stopRun(started.pid)
   } finally {
     await server.close()

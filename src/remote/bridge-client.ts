@@ -3,6 +3,8 @@ import type { Device, Platform, ProjectRef } from '../types'
 import {
   RemoteAuthError,
   type RemoteBackend,
+  type RemotePreviewRequest,
+  type RemotePreviewResult,
   type RemoteRunPollResult,
   type RemoteRunStartRequest,
   type RemoteRunStartResult
@@ -109,5 +111,19 @@ export class BridgeClient implements RemoteBackend {
     return (
       await this.rpc<{ content: string }>('log.read', { path, ...(maxBytes ? { maxBytes } : {}) }, 20_000)
     ).content
+  }
+
+  async preparePreview(request: RemotePreviewRequest): Promise<RemotePreviewResult> {
+    const res = await this.rpc<{ attached: boolean; previewPath: string; hasMjpeg: boolean; message?: string }>(
+      'preview.prepare',
+      request as unknown as Record<string, unknown>,
+      45_000
+    )
+    return {
+      attached: res.attached,
+      previewUrl: `${this.baseUrl}${res.previewPath}`,
+      hasMjpeg: res.hasMjpeg,
+      ...(res.message ? { message: res.message } : {})
+    }
   }
 }

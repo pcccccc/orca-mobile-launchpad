@@ -12,6 +12,7 @@ import {
   Heading,
   IconButton,
   Input,
+  Link,
   List,
   ListItem,
   plugin,
@@ -81,6 +82,7 @@ const devicesError = atom<string | undefined>(undefined)
 const busy = atom<string | null>(null)
 const error = atom<string | null>(null)
 const previewNotice = atom<string | null>(null)
+const previewLink = atom<string | null>(null)
 const tokenInput = atom('')
 const targetOverrideInput = atom('')
 const destinationTab = atom('destinationTab', 'simulators', { persist: 'plugin' })
@@ -154,6 +156,7 @@ function receive(next: LaunchpadState): void {
   }
   if (hostChanged || transportJustConnected) {
     set(previewNotice, null)
+    set(previewLink, null)
     void loadDevices()
   }
 }
@@ -237,6 +240,7 @@ function remoteBadgeText(s: LaunchpadState): string | null {
 async function openPreviewFor(udid?: string): Promise<void> {
   await guarded('preview', async () => {
     const res = await plugin.request('preview.open', udid ? { udid } : {}, { timeoutMs: 60_000 })
+    set(previewLink, res.previewUrl ?? null)
     if (!res.attached && res.message) set(previewNotice, res.message)
   })
 }
@@ -272,13 +276,19 @@ function LaunchCard({ s }: { s: LaunchpadState }) {
   const chipTooltip = !destination
     ? 'No destination chosen: runs on the worktree simulator or a booted one. Choose one.'
     : `${destination.name}${device ? ` · ${deviceDescription(device)}` : ''}. Change destination.`
-  const canPreview = supportsEmulatorPreview(destination)
+  const previewTarget = supportsEmulatorPreview(destination)
+    ? destination
+    : !destination
+      ? read(devices)?.find((d) => d.platform === platform && supportsEmulatorPreview(d))
+      : undefined
+  const canPreview = Boolean(previewTarget)
   const disabled = read(busy) !== null
   const frame = read(tick)
   const now = Date.now()
   const progress = progressOf(run, now)
   const celebrating = run.phase === 'running' && now - (run.phaseStartedAt ?? 0) < LAUNCH_CELEBRATION_MS
   const notice = read(previewNotice)
+  const lastPreviewUrl = read(previewLink)
   return (
     <Box border={live || run.phase === 'failed' || run.phase === 'crashed' ? phase.tone : true} radius="lg" padding="md" background="card" gap="sm">
       {platforms.length > 1 ? (
@@ -311,20 +321,6 @@ function LaunchCard({ s }: { s: LaunchpadState }) {
             </Button>
           </Stack>
         </Box>
-        {canPreview ? (
-          <IconButton
-            icon="open-external"
-            label="Preview"
-            tooltip={
-              s.workspace?.environment
-                ? `Open live Emulator preview from ${s.workspace.environment.name}`
-                : 'Open live Emulator preview in Orca'
-            }
-            variant="outline"
-            disabled={disabled}
-            onPress={() => openPreviewFor(destination?.udid)}
-          />
-        ) : null}
         {live ? (
           <IconButton
             icon="refresh"
@@ -393,11 +389,34 @@ function LaunchCard({ s }: { s: LaunchpadState }) {
         </Text>
       ) : null}
 
-      <Row justify="between" align="center" gap="xs">
-        <Text muted size="xs" truncate>
-          {branch}
-        </Text>
-        {remoteBadge ? <Badge tone="accent">{remoteBadge}</Badge> : null}
+      <Row justify="between" align="center" gap="xs" wrap>
+        <Row gap="xs" align="center">
+          <Text muted size="xs" truncate>
+            {branch}
+          </Text>
+          {remoteBadge ? <Badge tone="accent">{remoteBadge}</Badge> : null}
+        </Row>
+        <Row gap="xs" align="center">
+          {lastPreviewUrl ? (
+            <Link href={lastPreviewUrl}>Browser</Link>
+          ) : null}
+          {canPreview ? (
+            <Button
+              size="sm"
+              variant="outline"
+              icon="open-external"
+              tooltip={
+                s.workspace?.environment
+                  ? `Open live interactive preview from ${s.workspace.environment.name}`
+                  : 'Open live Emulator preview in Orca'
+              }
+              disabled={disabled}
+              onPress={() => openPreviewFor(previewTarget?.udid)}
+            >
+              Preview
+            </Button>
+          ) : null}
+        </Row>
       </Row>
     </Box>
   )

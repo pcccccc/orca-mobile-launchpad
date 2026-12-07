@@ -498,6 +498,7 @@ test('remote paired workspace resolves via environment fixture and runs over Bri
     })
     const simPreview = await worker.request('preview.open', {})
     assert.equal(simPreview.attached, true)
+    assert.match(simPreview.previewUrl ?? '', /\/preview\/[A-Za-z0-9_-]+$/)
 
     await worker.request('config.update', {
       destination: { platform: 'ios', kind: 'device', udid: 'PHONE', name: 'Test iPhone' }

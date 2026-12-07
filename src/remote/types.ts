@@ -1,6 +1,21 @@
 // Shared contract for executing Mobile Launchpad actions against a remote Orca host,
 // whether through a dual-plugin HTTP Bridge Server or the SSH ControlMaster fallback.
-import type { Destination, Device, Platform, ProjectRef, RemoteEnvironment, RemoteTransportKind, WorkspaceConfig } from '../types'
+import type { AppleOsFamily, Destination, Device, Platform, ProjectRef, RemoteEnvironment, RemoteTransportKind, WorkspaceConfig } from '../types'
+
+export type RemotePreviewRequest = {
+  udid: string
+  workspaceId: string
+  name?: string
+  platform: Platform
+  osFamily?: AppleOsFamily
+}
+
+export type RemotePreviewResult = {
+  attached: boolean
+  previewUrl: string
+  hasMjpeg: boolean
+  message?: string
+}
 
 export type RemoteRunStartRequest = {
   workspaceId: string
@@ -47,6 +62,7 @@ export interface RemoteBackend {
   }): Promise<RemoteRunPollResult>
   stopRun(pid: number): Promise<void>
   readFile(path: string, maxBytes?: number): Promise<string>
+  preparePreview?(request: RemotePreviewRequest): Promise<RemotePreviewResult>
   close?(): Promise<void>
 }
 

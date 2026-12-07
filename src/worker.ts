@@ -15,7 +15,8 @@ import {
   findRemoteWorkspace,
   focusRemoteTerminal,
   listOrcaEmulatorDevices,
-  listRemoteTerminals
+  listRemoteTerminals,
+  openBrowserTab
 } from './orca-cli'
 import {
   DEFAULT_CONFIGURATION,
@@ -1040,12 +1041,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       })
       startRemotePolling(workspace, started.statusFile, backend)
       if (supportsEmulatorPreview(dest)) {
-        void attachEmulator({
-          device: dest.udid,
-          workspaceId: workspace.id,
-          envId: workspace.environment.id,
-          focus: true
-        }).then((res) => {
+        void openRemotePreview(workspace, dest, backend).then((res) => {
           if (!res.attached && res.message) orca.log(`remote preview attach: ${res.message}`)
         })
       }
@@ -1125,7 +1121,58 @@ export default function activate(orca: OrcaWorkerApi): void {
     return publish()
   }
 
-  async function openPreview(udid?: string): Promise<{ attached: boolean; message?: string }> {
+  async function openRemotePreview(
+    workspace: WorkspaceInfo,
+    dest: Destination,
+    existingBackend?: RemoteBackend
+  ): Promise<{ attached: boolean; previewUrl?: string; message?: string }> {
+    const env = workspace.environment!
+    const backend = existingBackend ?? (await remoteManager.resolve(env).catch(() => null))
+    if (backend?.preparePreview) {
+      const prep = await backend.preparePreview({
+        udid: dest.udid,
+        workspaceId: workspace.id,
+        name: dest.name,
+        platform: dest.platform,
+        ...(dest.osFamily ? { osFamily: dest.osFamily } : {})
+      })
+      const prefix = prep.previewUrl.replace(/\/preview\/[^/]+$/, '/preview/')
+      const tab = await openBrowserTab({
+        url: prep.previewUrl,
+        workspaceId: workspace.id,
+        envId: env.id,
+        split: 'right',
+        focus: true,
+        matchUrlPrefix: prefix
+      })
+      if (!tab.opened && process.env.MOBILE_LAUNCHPAD_DISABLE_ORCA_CLI !== '1') {
+        // Fallback: open in a local Orca browser tab or default browser if remote tab create failed.
+        const localTab = await openBrowserTab({
+          url: prep.previewUrl,
+          workspaceId: workspace.id,
+          split: 'right',
+          focus: true,
+          matchUrlPrefix: prefix
+        })
+        if (!localTab.opened) {
+          await exec('open', [prep.previewUrl]).catch(() => undefined)
+        }
+      }
+      return {
+        attached: true,
+        previewUrl: prep.previewUrl,
+        ...(prep.message ? { message: prep.message } : {})
+      }
+    }
+    return attachEmulator({
+      device: dest.udid,
+      workspaceId: workspace.id,
+      envId: env.id,
+      focus: true
+    })
+  }
+
+  async function openPreview(udid?: string): Promise<{ attached: boolean; previewUrl?: string; message?: string }> {
     const workspace = await ensureFocused()
     const key = keyOf(workspace)
     const config = await readConfig(key)
@@ -1160,10 +1207,12 @@ export default function activate(orca: OrcaWorkerApi): void {
         message: 'Live screen preview is supported for iOS/tvOS simulators and Android emulators/phones. Physical iOS/tvOS devices stream console logs only.'
       }
     }
+    if (workspace.environment) {
+      return openRemotePreview(workspace, dest)
+    }
     return attachEmulator({
       device: udid ?? dest.udid,
       workspaceId: workspace.id,
-      envId: workspace.environment?.id,
       focus: true
     })
   }
