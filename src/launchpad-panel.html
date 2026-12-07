@@ -162,8 +162,12 @@
     letter-spacing: -0.015em; color: var(--ink);
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
+  .target-wrap {
+    position: relative; display: inline-flex; align-items: center;
+    min-width: 0; max-width: 100%; margin-left: -6px;
+  }
   .target-btn {
-    min-width: 0; max-width: 100%; height: 24px; padding: 0 6px; margin-left: -6px;
+    min-width: 0; max-width: 100%; height: 24px; padding: 0 6px;
     border-radius: 7px; gap: 4px;
     font-size: 14.5px; font-weight: 600; line-height: 1;
     letter-spacing: -0.015em; color: var(--ink);
@@ -175,6 +179,78 @@
   }
   .target-btn svg { width: 13px; height: 13px; color: var(--ink-3); flex-shrink: 0; transition: transform 160ms ease; }
   .target-btn.open svg { transform: rotate(180deg); }
+  .target-menu {
+    position: absolute; top: calc(100% + 6px); left: 0; z-index: 45;
+    width: 248px; max-width: calc(100vw - 64px);
+    padding: 4px; border-radius: 11px;
+    background: #242428;
+    box-shadow: inset 0 0 0 0.5px var(--line-strong), 0 12px 32px rgba(0, 0, 0, 0.5);
+    display: flex; flex-direction: column; gap: 2px;
+  }
+  html.light .target-menu {
+    background: var(--surface);
+    box-shadow: inset 0 0 0 0.5px var(--line-strong), 0 10px 28px rgba(0, 0, 0, 0.14);
+  }
+  .target-menu-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 3px 4px 3px 8px;
+  }
+  .target-menu-title {
+    font-size: 10.5px; font-weight: 500; letter-spacing: 0.06em;
+    text-transform: uppercase; color: var(--ink-3);
+  }
+  .target-menu-refresh {
+    width: 22px; height: 22px; border-radius: 5px; color: var(--ink-3);
+  }
+  .target-menu-refresh:hover:not(:disabled) { background: var(--surface-hover); color: var(--ink); }
+  .target-menu-refresh svg { width: 12px; height: 12px; }
+  .target-menu-list {
+    display: flex; flex-direction: column; gap: 1px;
+    max-height: 260px; overflow-y: auto;
+  }
+  .target-opt {
+    width: 100%; padding: 6px 8px; border-radius: 7px;
+    justify-content: space-between; gap: 10px; text-align: left;
+  }
+  .target-opt:hover:not(:disabled) { background: var(--surface-hover); }
+  .target-opt.selected { background: var(--surface-subtle); }
+  .target-opt-left {
+    display: flex; align-items: center; gap: 9px; min-width: 0; flex: 1;
+  }
+  .target-opt-ico {
+    width: 24px; height: 24px; border-radius: 6px; flex-shrink: 0;
+    background: var(--surface-subtle); box-shadow: inset 0 0 0 0.5px var(--line);
+    display: flex; align-items: center; justify-content: center; color: var(--ink-2);
+  }
+  .target-opt-ico svg { width: 13px; height: 13px; }
+  .target-opt-text {
+    display: flex; flex-direction: column; min-width: 0; gap: 1px;
+  }
+  .target-opt-name {
+    font-size: 12.5px; font-weight: 500; line-height: 1.25; color: var(--ink);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .target-opt-desc {
+    font-size: 11px; line-height: 1.25; color: var(--ink-3);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .target-opt-check {
+    width: 13px; height: 13px; color: var(--accent); flex-shrink: 0;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .target-opt-check svg { width: 13px; height: 13px; }
+  .target-menu-sep {
+    height: 1px; background: var(--divider); margin: 2px 6px;
+    transform: scaleY(0.5);
+  }
+  .target-menu-foot {
+    width: 100%; height: 28px; padding: 0 8px; border-radius: 7px;
+    justify-content: flex-start; font-size: 11.5px; font-weight: 500; color: var(--ink-2);
+  }
+  .target-menu-foot:hover:not(:disabled) { background: var(--surface-hover); color: var(--ink); }
+  .target-menu-empty {
+    padding: 10px 8px; font-size: 12px; color: var(--ink-3);
+  }
   .platform-tag {
     display: inline-flex; align-items: center; height: 20px;
     font-size: 11.5px; font-weight: 500; line-height: 1;
@@ -853,6 +929,8 @@ function receiveState(next) {
     configurations = null;
     schemesError = null;
     configMenuOpen = false;
+    targetPickerOpen = false;
+    showAllSchemes = false;
     if (project) void loadSchemes(false);
   }
   render();
@@ -1188,10 +1266,13 @@ function renderLaunchCard(s) {
           ${renderAvatar((proj && proj.icon) || run.appIcon, icon, title)}
           <div class="title-line">
             ${canSwitchTarget ? `
-              <button type="button" class="target-btn${targetPickerOpen ? ' open' : ''}" data-act="toggle-target-picker" title="Switch target / scheme">
-                <span class="target-btn-label">${esc(title)}</span>
-                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m4.5 6.25 3.5 3.5 3.5-3.5"/></svg>
-              </button>
+              <div class="target-wrap">
+                <button type="button" class="target-btn${targetPickerOpen ? ' open' : ''}" data-act="toggle-target-picker" aria-haspopup="listbox" aria-expanded="${targetPickerOpen ? 'true' : 'false'}" title="Switch target / scheme">
+                  <span class="target-btn-label">${esc(title)}</span>
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m4.5 6.25 3.5 3.5 3.5-3.5"/></svg>
+                </button>
+                ${targetPickerOpen ? renderTargetMenu(s) : ''}
+              </div>
             ` : `<h1 class="card-title">${esc(title)}</h1>`}
             ${targetOsTag ? `<span class="platform-tag">${esc(targetOsTag)}</span>` : ''}
             <div class="config-wrap">
@@ -1271,8 +1352,7 @@ function renderLaunchCard(s) {
   `;
 }
 
-function renderTargetPicker(s) {
-  if (!targetPickerOpen) return '';
+function renderTargetMenu(s) {
   const platform = platformOf(s);
   const currentTarget = s.config.scheme || defaultMobileScheme();
   const all = schemes || (s.config.scheme ? [s.config.scheme] : []);
@@ -1282,39 +1362,38 @@ function renderTargetPicker(s) {
   const shown = showAllSchemes ? [...apps, ...others] : apps;
 
   return `
-    <section class="section">
-      <div class="eyebrow-row">
-        <span class="eyebrow">${platform === 'android' ? 'Modules' : 'Targets'} <span class="eyebrow-count">${apps.length}</span></span>
-        <button type="button" class="icon-btn ghost" data-act="reload-schemes" title="Reload targets" ${busy ? 'disabled' : ''}>${ICO.refresh}</button>
+    <div class="target-menu" role="listbox" aria-label="${platform === 'android' ? 'Modules' : 'Targets'}">
+      <div class="target-menu-head">
+        <span class="target-menu-title">${platform === 'android' ? 'Modules' : 'Targets'} · ${apps.length}</span>
+        <button type="button" class="target-menu-refresh" data-act="reload-schemes" title="Reload targets" ${busy ? 'disabled' : ''}>${ICO.refresh}</button>
       </div>
-      ${schemesError ? `<div class="err-text" style="color:var(--warn)">${esc(schemesError)}</div>` : ''}
-      ${schemes === null ? `<div class="skel" style="height:88px;border-radius:12px"></div>` : shown.length > 0 ? `
-        <div class="list-frame">
+      ${schemesError ? `<div class="err-text" style="color:var(--warn);padding:4px 8px">${esc(schemesError)}</div>` : ''}
+      ${schemes === null ? `<div class="target-menu-empty">Loading targets…</div>` : shown.length > 0 ? `
+        <div class="target-menu-list">
           ${shown.map((sc) => {
             const sel = sc === currentTarget;
             const isApp = appSchemes.includes(sc);
             const label = targetLabel(s, sc);
             return `
-              <button type="button" class="list-row${sel ? ' selected' : ''}" data-act="pick-target" data-scheme="${esc(sc)}" ${busy ? 'disabled' : ''}>
-                <span class="list-row-left">
-                  <span class="icon-tile">${schemeIcon(sc, platform)}</span>
-                  <span class="list-row-text">
-                    <span class="list-row-title">${esc(label)}</span>
-                    <span class="list-row-desc">${esc(schemeKindLabel(sc, platform, isApp))}</span>
+              <button type="button" class="target-opt${sel ? ' selected' : ''}" role="option" aria-selected="${sel ? 'true' : 'false'}" data-act="pick-target" data-scheme="${esc(sc)}" ${busy ? 'disabled' : ''}>
+                <span class="target-opt-left">
+                  <span class="target-opt-ico">${schemeIcon(sc, platform)}</span>
+                  <span class="target-opt-text">
+                    <span class="target-opt-name">${esc(label)}</span>
+                    <span class="target-opt-desc">${esc(schemeKindLabel(sc, platform, isApp))}</span>
                   </span>
                 </span>
-                <span class="list-row-right">${sel ? ICO.check : ''}</span>
+                ${sel ? `<span class="target-opt-check">${ICO.check}</span>` : ''}
               </button>
             `;
           }).join('')}
         </div>
-      ` : `<div class="footnote">${ICO.folder}<span>No targets found in this project.</span></div>`}
+      ` : `<div class="target-menu-empty">No targets found in this project.</div>`}
       ${others.length > 0 ? `
-        <div>
-          <button type="button" class="link-btn" style="padding:0 2px" data-act="toggle-all-schemes">${showAllSchemes ? 'Hide library schemes' : 'Show ' + others.length + ' other schemes'}</button>
-        </div>
+        <div class="target-menu-sep"></div>
+        <button type="button" class="target-menu-foot" data-act="toggle-all-schemes">${showAllSchemes ? 'Hide library schemes' : 'Show ' + others.length + ' other schemes'}</button>
       ` : ''}
-    </section>
+    </div>
   `;
 }
 
@@ -1571,8 +1650,6 @@ function render() {
     chunks.push(renderLaunchCard(s));
     const alerts = renderAlerts(s);
     if (alerts) chunks.push(alerts);
-    const targetPicker = renderTargetPicker(s);
-    if (targetPicker) chunks.push(targetPicker);
     const picker = renderPicker(s);
     if (picker) chunks.push(picker);
     chunks.push(renderBuildSettings(s));
@@ -1667,6 +1744,7 @@ root.addEventListener('click', (ev) => {
   if (act === 'toggle-config-menu') {
     ev.stopPropagation();
     configMenuOpen = !configMenuOpen;
+    if (configMenuOpen) targetPickerOpen = false;
     render();
   } else if (act === 'pick-config') {
     ev.stopPropagation();
@@ -1678,22 +1756,25 @@ root.addEventListener('click', (ev) => {
       render();
     }
   } else if (act === 'toggle-target-picker') {
+    ev.stopPropagation();
     targetPickerOpen = !targetPickerOpen;
     if (targetPickerOpen) {
       configMenuOpen = false;
-      pickerOpen = false;
-      writePref('pickerOpen', false);
       if (schemes === null) void loadSchemes(false);
     }
     render();
   } else if (act === 'pick-target') {
+    ev.stopPropagation();
     const sc = btn.getAttribute('data-scheme');
-    if (sc) {
-      targetPickerOpen = false;
+    targetPickerOpen = false;
+    if (sc && sc !== state.config.scheme) {
       showAllDevices = false;
       void updateConfig('scheme', { scheme: sc });
+    } else {
+      render();
     }
   } else if (act === 'toggle-all-schemes') {
+    ev.stopPropagation();
     showAllSchemes = !showAllSchemes;
     render();
   } else if (act === 'toggle-all-devices') {
@@ -1733,6 +1814,7 @@ root.addEventListener('click', (ev) => {
   } else if (act === 'refresh-devices') {
     void loadDevices();
   } else if (act === 'reload-schemes') {
+    ev.stopPropagation();
     void loadSchemes(true);
   } else if (act === 'run') {
     void guarded('run', async () => receiveState(await window.orca.plugin.request('run', undefined, { timeoutMs: 120000 })));
@@ -1795,15 +1877,19 @@ root.addEventListener('click', (ev) => {
 });
 
 document.addEventListener('click', (ev) => {
-  if (!configMenuOpen) return;
-  if (ev.target && ev.target.closest && ev.target.closest('.config-wrap')) return;
-  configMenuOpen = false;
-  render();
+  if (!configMenuOpen && !targetPickerOpen) return;
+  const inConfig = ev.target && ev.target.closest && ev.target.closest('.config-wrap');
+  const inTarget = ev.target && ev.target.closest && ev.target.closest('.target-wrap');
+  let changed = false;
+  if (configMenuOpen && !inConfig) { configMenuOpen = false; changed = true; }
+  if (targetPickerOpen && !inTarget) { targetPickerOpen = false; changed = true; }
+  if (changed) render();
 });
 
 document.addEventListener('keydown', (ev) => {
-  if (ev.key === 'Escape' && configMenuOpen) {
+  if (ev.key === 'Escape' && (configMenuOpen || targetPickerOpen)) {
     configMenuOpen = false;
+    targetPickerOpen = false;
     render();
   }
 });
