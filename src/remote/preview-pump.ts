@@ -142,6 +142,7 @@ export class PreviewStreamPump {
   private waiters = new Set<() => void>()
   private idleTimer: ReturnType<typeof setTimeout> | undefined
   private flushTimer: ReturnType<typeof setTimeout> | undefined
+  private sharpenTimer: ReturnType<typeof setTimeout> | undefined
   private snapshotTimer: ReturnType<typeof setTimeout> | undefined
   private snapshotInFlight = false
   private lastSnapAt = 0
@@ -299,6 +300,10 @@ export class PreviewStreamPump {
       clearTimeout(this.flushTimer)
       this.flushTimer = undefined
     }
+    if (this.sharpenTimer) {
+      clearTimeout(this.sharpenTimer)
+      this.sharpenTimer = undefined
+    }
 
     for (const [panelId, sub] of recipients) {
       for (let idx = 0; idx < totalChunks; idx++) {
@@ -392,9 +397,24 @@ export class PreviewStreamPump {
             if (!duoInner && this.hingeAngle > 15) this.hingeAngle = 0
             else if (duoInner && this.hingeAngle <= 15) this.hingeAngle = 180
           }
+          if (this.sharpenTimer) {
+            clearTimeout(this.sharpenTimer)
+            this.sharpenTimer = undefined
+          }
+          const wasScaled = this.scaler.shouldScale(copy)
           this.scaler.submit(copy, (ready) => {
             this.pushFrame(ready.toString('base64'), 'image/jpeg', 'mjpeg', duoInner)
           })
+          // In 'auto' mode, push the untouched full-resolution native frame 220ms after motion settles.
+          if (wasScaled && this.scaler.quality() === 'auto') {
+            this.sharpenTimer = setTimeout(() => {
+              this.sharpenTimer = undefined
+              if (this.lastRawFrame === copy && this.hasLiveSubscribers()) {
+                this.pushFrame(copy.toString('base64'), 'image/jpeg', 'mjpeg', duoInner)
+              }
+            }, 220)
+            ;(this.sharpenTimer as { unref?: () => void }).unref?.()
+          }
         }
       })
       res.on('end', () => {
@@ -539,8 +559,12 @@ export class PreviewStreamPump {
     this.bumpIdle()
     if (payload.action === 'quality') {
       const preset = payload.preset
-      if (preset !== 'fast' && preset !== 'balanced' && preset !== 'full') {
+      if (preset !== 'auto' && preset !== 'hd' && preset !== 'full') {
         return { ok: false, error: 'Invalid quality preset' }
+      }
+      if (this.sharpenTimer) {
+        clearTimeout(this.sharpenTimer)
+        this.sharpenTimer = undefined
       }
       this.scaler.setQuality(preset)
       if (this.lastRawFrame) {
@@ -548,9 +572,13 @@ export class PreviewStreamPump {
         const isFoldable = Boolean(this.target && this.target.platform === 'ios' && /\bduo\b|\bfold\b/i.test(this.target.deviceName))
         const dim = isFoldable ? readJpegSize(raw) : null
         const duoInner = Boolean(dim && Math.max(dim.width, dim.height) >= 2400)
-        this.scaler.submit(raw, (ready) => {
-          this.pushFrame(ready.toString('base64'), 'image/jpeg', 'mjpeg', duoInner)
-        })
+        if (preset === 'auto' || preset === 'full') {
+          this.pushFrame(raw.toString('base64'), 'image/jpeg', 'mjpeg', duoInner)
+        } else {
+          this.scaler.submit(raw, (ready) => {
+            this.pushFrame(ready.toString('base64'), 'image/jpeg', 'mjpeg', duoInner)
+          })
+        }
       }
       return { ok: true }
     }
@@ -602,6 +630,10 @@ export class PreviewStreamPump {
     if (this.flushTimer) {
       clearTimeout(this.flushTimer)
       this.flushTimer = undefined
+    }
+    if (this.sharpenTimer) {
+      clearTimeout(this.sharpenTimer)
+      this.sharpenTimer = undefined
     }
     if (this.snapshotTimer) {
       clearTimeout(this.snapshotTimer)

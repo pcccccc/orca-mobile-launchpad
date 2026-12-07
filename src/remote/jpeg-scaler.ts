@@ -10,7 +10,7 @@ import type { Readable, Writable } from 'node:stream'
 import { exec } from '../exec'
 import { workDir } from '../platforms/runner'
 
-export type PreviewQuality = 'fast' | 'balanced' | 'full'
+export type PreviewQuality = 'auto' | 'hd' | 'full'
 
 type QualitySpec = {
   maxPx: number
@@ -20,10 +20,10 @@ type QualitySpec = {
 }
 
 const QUALITY_SPECS: Record<Exclude<PreviewQuality, 'full'>, QualitySpec> = {
-  // 4x hardware DCT subsampling on 2007x2853 -> ~393x560 (~30 KB, ~7 ms/frame)
-  fast: { maxPx: 560, quality: 0.60, subsample: 4, minBytes: 45_000 },
-  // 2x hardware DCT subsampling -> ~506x720 (~55 KB, ~22 ms/frame)
-  balanced: { maxPx: 720, quality: 0.66, subsample: 2, minBytes: 75_000 }
+  // Crisp 1080p (~760x1080, ~120 KB, ~20 ms, 1 single IPC post) during motion;
+  // in 'auto' mode, PreviewStreamPump automatically pushes the native Full frame 220ms after idle.
+  auto: { maxPx: 1080, quality: 0.78, subsample: 2, minBytes: 155_000 },
+  hd: { maxPx: 1080, quality: 0.78, subsample: 2, minBytes: 155_000 }
 }
 
 const SCALER_VERSION = 'v2'
@@ -129,7 +129,7 @@ async function resolveBinary(): Promise<string | null> {
 export class JpegScaler {
   private proc: ChildProcessByStdio<Writable, Readable, null> | null = null
   private procPreset: PreviewQuality | null = null
-  private preset: PreviewQuality = 'fast'
+  private preset: PreviewQuality = 'auto'
   private outBuf: Buffer = Buffer.alloc(0)
   private inFlight: ((buf: Buffer) => void) | null = null
   private pending: Buffer | null = null

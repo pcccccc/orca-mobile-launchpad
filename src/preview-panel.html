@@ -385,7 +385,7 @@
       </div>
     </div>
     <div class="toolbar-group">
-      <button id="btn-quality" class="res-btn" style="display:none" title="Preview resolution: 560p (Fast) / 720p (Balanced) / Full">560p</button>
+      <button id="btn-quality" class="res-btn" style="display:none" title="Resolution: Auto (1080p motion + Full Retina static) / 1080p / Full">Auto</button>
       <button id="btn-appearance" class="icon-btn" style="display:none" title="Toggle Light / Dark Appearance">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="8" cy="8" r="5.75"/>
@@ -629,7 +629,7 @@ let appliedRotationDeg = 0;
 let lastDuoInner = false;
 let hingeAngle = 180;
 let appearance = 'light';
-let quality = 'fast';
+let quality = 'auto';
 let lastFrameData = null;
 let toastTimer = null;
 let fpsIdleTimer = null;
@@ -674,9 +674,12 @@ function updateAppearanceButton() {
 }
 
 function updateQualityButton() {
-  const labels = { fast: '560p', balanced: '720p', full: 'Full' };
-  btnQuality.textContent = labels[quality] || '560p';
-  btnQuality.title = 'Resolution: ' + btnQuality.textContent + ' (click to cycle 560p / 720p / Full)';
+  const labels = { auto: 'Auto', hd: '1080p', full: 'Full' };
+  btnQuality.textContent = labels[quality] || 'Auto';
+  btnQuality.title =
+    quality === 'auto'
+      ? 'Auto: 1080p during motion + Full Retina when still (click to switch)'
+      : 'Resolution: ' + btnQuality.textContent + ' (click to cycle Auto / 1080p / Full)';
 }
 
 function updateHingeUI(angle) {
@@ -738,7 +741,7 @@ function applyState(s) {
 
   orientation = (s.orientation === 'landscape_left' || s.orientation === 'landscape_right') ? s.orientation : 'portrait';
   appearance = s.appearance === 'dark' ? 'dark' : 'light';
-  quality = (s.quality === 'balanced' || s.quality === 'full') ? s.quality : 'fast';
+  quality = (s.quality === 'hd' || s.quality === 'full') ? s.quality : 'auto';
   updateRotateButtons();
   updateAppearanceButton();
   updateQualityButton();
@@ -1138,13 +1141,13 @@ hingeSliderEl.addEventListener('change', () => {
   void setFoldAngle(Number(hingeSliderEl.value));
 });
 
-// ── Stream Resolution Toggle (560p Fast / 720p Balanced / Full Native) ────────────────────────
+// ── Stream Resolution Toggle (Auto Retina / 1080p / Full Native) ──────────────────────────────
 btnQuality.addEventListener('click', async () => {
-  const order = ['fast', 'balanced', 'full'];
+  const order = ['auto', 'hd', 'full'];
   const next = order[(order.indexOf(quality) + 1) % order.length];
   quality = next;
   updateQualityButton();
-  toast('Resolution: ' + btnQuality.textContent);
+  toast(next === 'auto' ? 'Auto (1080p + Retina)' : 'Resolution: ' + btnQuality.textContent);
   await sendInput({ action: 'quality', preset: next });
 });
 
