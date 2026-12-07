@@ -214,10 +214,12 @@
   button svg { width: 14px; height: 14px; flex-shrink: 0; }
 
   .actions-row {
-    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
-  }
-  .actions-left {
     display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  }
+  .actions-end { margin-left: auto; }
+  @media (max-width: 400px) {
+    .card { padding: 16px; border-radius: 14px; }
+    .actions-row { gap: 6px; }
   }
 
   .btn {
@@ -736,12 +738,10 @@ function renderOtherRuns(s) {
         <div class="hairline"></div>
 
         <div class="actions-row">
-          <div class="actions-left">
-            ${canPrev ? `<button type="button" class="btn btn-primary" data-act="other-preview" data-idx="${idx}" ${busy ? 'disabled' : ''}>${ICO.preview}<span>Preview</span></button>` : ''}
-            ${s.canNavigate && r.terminalId ? `<button type="button" class="btn btn-secondary" data-act="other-term" data-idx="${idx}" ${busy ? 'disabled' : ''}>${ICO.terminal}<span>Terminal</span></button>` : ''}
-            ${s.canNavigate ? `<button type="button" class="btn btn-ghost" data-act="other-ws" data-idx="${idx}" ${busy ? 'disabled' : ''}>${ICO.branch}<span>Worktree</span></button>` : ''}
-          </div>
-          ${live ? `<button type="button" class="btn btn-danger-quiet" data-act="other-stop" data-idx="${idx}" ${busy ? 'disabled' : ''}>${ICO.stop}<span>Stop</span></button>` : ''}
+          ${canPrev ? `<button type="button" class="btn btn-primary" data-act="other-preview" data-idx="${idx}" ${busy ? 'disabled' : ''}>${ICO.preview}<span>Preview</span></button>` : ''}
+          ${s.canNavigate && r.terminalId ? `<button type="button" class="btn btn-secondary" data-act="other-term" data-idx="${idx}" ${busy ? 'disabled' : ''}>${ICO.terminal}<span>Terminal</span></button>` : ''}
+          ${s.canNavigate ? `<button type="button" class="btn btn-ghost" data-act="other-ws" data-idx="${idx}" ${busy ? 'disabled' : ''}>${ICO.branch}<span>Worktree</span></button>` : ''}
+          ${live ? `<button type="button" class="btn btn-danger-quiet actions-end" data-act="other-stop" data-idx="${idx}" ${busy ? 'disabled' : ''}>${ICO.stop}<span>Stop</span></button>` : ''}
         </div>
       </div>
     `;
@@ -841,10 +841,8 @@ function renderLaunchCard(s) {
       ${canPrev || previewLink ? `
         <div class="hairline"></div>
         <div class="actions-row">
-          <div class="actions-left">
-            ${canPrev ? `<button type="button" class="btn ${run.phase === 'running' ? 'btn-primary' : 'btn-secondary'}" data-act="open-preview" data-udid="${esc(previewTarget.udid)}" ${busy ? 'disabled' : ''}>${ICO.preview}<span>Preview</span></button>` : ''}
-            ${previewLink ? `<button type="button" class="link-btn" data-act="open-browser">Open in Browser</button>` : ''}
-          </div>
+          ${canPrev ? `<button type="button" class="btn ${run.phase === 'running' ? 'btn-primary' : 'btn-secondary'}" data-act="open-preview" data-udid="${esc(previewTarget.udid)}" ${busy ? 'disabled' : ''}>${ICO.preview}<span>Preview</span></button>` : ''}
+          ${previewLink ? `<button type="button" class="link-btn" data-act="open-browser">Open in Browser</button>` : ''}
         </div>
       ` : ''}
     </div>
@@ -965,7 +963,7 @@ function renderAlerts(s) {
       <div class="notice warn">
         <div class="notice-title">${esc(scheme)} doesn't build an app</div>
         <div style="color:var(--ink-2)">It looks like a library or package target, so there is nothing to install.</div>
-        <div class="actions-left">
+        <div class="actions-row">
           ${appSchemes.slice(0, 3).map((a) => `<button type="button" class="btn btn-secondary" data-act="use-scheme" data-scheme="${esc(a)}">${ICO.check}<span>Use ${esc(a)}</span></button>`).join('')}
         </div>
       </div>
@@ -1012,7 +1010,7 @@ function renderRemoteSetup(s) {
         <label class="field-label">Bridge URL or SSH Target (optional)</label>
         <input id="inp-override" type="text" placeholder="http://${esc(host)}:47821" value="${esc(overrideDraft)}" />
       </div>
-      <div class="actions-left">
+      <div class="actions-row">
         <button type="button" class="btn btn-primary" data-act="save-remote" ${busy ? 'disabled' : ''}>Save &amp; Connect</button>
         <button type="button" class="btn btn-secondary" data-act="retry-remote" ${busy ? 'disabled' : ''}>${ICO.refresh}<span>Retry</span></button>
       </div>
