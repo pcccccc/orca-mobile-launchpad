@@ -1,4 +1,5 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, test } from 'orca/testing'
@@ -243,8 +244,10 @@ test('BridgeServer enforces token on non-loopback and authenticates RPC end-to-e
         'image/jpeg',
         'mjpeg'
       )
-      // Subscribing immediately pushes latest cached frame (seq 2) without any frame polling request.
+      // Subscribing defers pushing the cached frame (seq 2) past RPC return so the panel cannot wipe chunkBuffer.
       pump.subscribe('panel-preview-1', true)
+      assert.equal(pushed.length, 0)
+      await new Promise((r) => setTimeout(r, 30))
       assert.equal(pushed.length, 1)
       assert.equal(pushed[0]!.panelId, 'panel-preview-1')
       assert.equal(pushed[0]!.seq, 2)
@@ -264,6 +267,18 @@ test('BridgeServer enforces token on non-loopback and authenticates RPC end-to-e
       assert.equal(pushed[1]!.len, 220_000)
       assert.equal(pushed[2]!.idx, 1)
       assert.equal(pushed[2]!.len, 80_000)
+
+      // Heartbeat without reset does not re-push an already-seen frame, while reset=true (tab switch / remount) does.
+      pump.subscribe('panel-preview-1', true, false)
+      await new Promise((r) => setTimeout(r, 30))
+      assert.equal(pushed.length, 3)
+      pump.subscribe('panel-preview-1', true, true)
+      await new Promise((r) => setTimeout(r, 30))
+      assert.equal(pushed.length, 5)
+      assert.equal(pushed[3]!.seq, 3)
+      assert.equal(pushed[3]!.idx, 0)
+      assert.equal(pushed[4]!.idx, 1)
+
       pump.subscribe('panel-preview-1', false)
 
       const chunk2 = await pump.nextFrame({ seq: 1, offset: 80_000, maxChunk: 80_000 })
@@ -355,4 +370,40 @@ test('RemoteManager prefers Bridge, falls back to SSH, and preserves RemoteAuthE
   })
   await assert.rejects(() => m4.resolve(env), /Could not connect to remote host 10\.55\.0\.2/)
   assert.equal(sshTriedWhenDisabled, false)
+})
+
+test('PreviewStreamPump triggers onExpired and clears dead session on HTTP 404', async () => {
+  const deadServer = createServer((_req, res) => {
+    res.writeHead(404, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ ok: false, error: 'Preview session expired' }))
+  })
+  await new Promise<void>((resolve) => deadServer.listen(0, '127.0.0.1', () => resolve()))
+  const addr = deadServer.address()
+  const port = typeof addr === 'object' && addr ? addr.port : 0
+  try {
+    let expiredTarget: string | undefined
+    const pump = new PreviewStreamPump({
+      onExpired: (target) => {
+        expiredTarget = target.udid
+      }
+    })
+    pump.setTarget({
+      previewUrl: `http://127.0.0.1:${port}/preview/stale-ticket`,
+      hasMjpeg: true,
+      deviceName: 'iPhone Duo',
+      host: '10.55.0.2',
+      platform: 'ios',
+      udid: 'DUO-EXPIRED',
+      workspaceId: 'ws-expired'
+    })
+    pump.subscribe('panel-preview-expired', true, true)
+    for (let i = 0; i < 40 && !expiredTarget; i++) {
+      await new Promise((r) => setTimeout(r, 25))
+    }
+    assert.equal(expiredTarget, 'DUO-EXPIRED')
+    assert.equal(pump.state().active, false)
+    pump.close()
+  } finally {
+    await new Promise<void>((resolve) => deadServer.close(() => resolve()))
+  }
 })

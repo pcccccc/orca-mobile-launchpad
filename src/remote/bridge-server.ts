@@ -578,15 +578,37 @@ export async function startBridgeServer(config: BridgeServerConfig): Promise<Bri
     }
   }
 
-  function proxyMjpegStream(session: PreviewSession, res: ServerResponse): void {
+  function proxyMjpegStream(session: PreviewSession, res: ServerResponse, allowReattach = true): void {
+    const tryReattachOrFail = (status: number, error: string) => {
+      if (!allowReattach || res.headersSent || res.destroyed) {
+        if (!res.headersSent) sendJson(res, status, { ok: false, error })
+        else res.end()
+        return
+      }
+      void attachLocalEmulatorStream(session.udid, session.workspaceId)
+        .then((reattached) => {
+          if (res.destroyed) return
+          if (reattached.streamUrl) {
+            session.streamUrl = reattached.streamUrl
+            proxyMjpegStream(session, res, false)
+            return
+          }
+          if (!res.headersSent) sendJson(res, status, { ok: false, error })
+        })
+        .catch(() => {
+          if (!res.headersSent && !res.destroyed) sendJson(res, status, { ok: false, error })
+        })
+    }
+
     if (!session.streamUrl) {
-      sendJson(res, 503, { ok: false, error: 'MJPEG stream not attached' })
+      tryReattachOrFail(503, 'MJPEG stream not attached')
       return
     }
     const upstream = httpRequest(session.streamUrl, (upRes) => {
       if ((upRes.statusCode ?? 500) >= 400) {
-        sendJson(res, 502, { ok: false, error: `Upstream stream returned HTTP ${upRes.statusCode}` })
         upRes.resume()
+        activeUpstreams.delete(upstream)
+        tryReattachOrFail(502, `Upstream stream returned HTTP ${upRes.statusCode}`)
         return
       }
       res.writeHead(200, {
@@ -603,8 +625,7 @@ export async function startBridgeServer(config: BridgeServerConfig): Promise<Bri
     }
     upstream.on('error', () => {
       activeUpstreams.delete(upstream)
-      if (!res.headersSent) sendJson(res, 502, { ok: false, error: 'Upstream stream disconnected' })
-      else res.end()
+      tryReattachOrFail(502, 'Upstream stream disconnected')
     })
     res.on('close', cleanup)
     upstream.end()

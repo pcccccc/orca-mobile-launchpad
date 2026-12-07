@@ -215,12 +215,16 @@ export class JpegScaler {
         }
       })
       child.on('exit', () => {
-        if (this.proc === child) this.proc = null
-        this.inFlight = null
+        if (this.proc === child) {
+          this.proc = null
+          this.inFlight = null
+        }
       })
       child.on('error', () => {
-        if (this.proc === child) this.proc = null
-        this.inFlight = null
+        if (this.proc === child) {
+          this.proc = null
+          this.inFlight = null
+        }
       })
       this.proc = child
       return child

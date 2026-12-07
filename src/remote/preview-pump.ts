@@ -44,6 +44,7 @@ export type PreviewFrameResponse = {
   seq?: number
   mime?: 'image/jpeg' | 'image/png'
   mode?: 'mjpeg' | 'snapshot'
+  duoInner?: boolean
   chunk?: string
   totalLength?: number
   error?: string
@@ -62,6 +63,7 @@ export type PreviewFrameChunk = {
 export type PreviewStreamPumpOptions = {
   onChunk?: (panelId: string, chunk: PreviewFrameChunk) => void
   onState?: (panelId: string, state: PreviewPanelState) => void
+  onExpired?: (target: PreviewTarget) => void
 }
 
 type CachedFrame = {
@@ -129,6 +131,7 @@ const EOI = Buffer.from([0xff, 0xd9])
 export class PreviewStreamPump {
   private readonly onChunk?: (panelId: string, chunk: PreviewFrameChunk) => void
   private readonly onState?: (panelId: string, state: PreviewPanelState) => void
+  private readonly onExpired?: (target: PreviewTarget) => void
 
   private target: PreviewTarget | null = null
   private streamReq: ClientRequest | null = null
@@ -146,6 +149,8 @@ export class PreviewStreamPump {
   private snapshotTimer: ReturnType<typeof setTimeout> | undefined
   private snapshotInFlight = false
   private lastSnapAt = 0
+  private streamStartedAt = 0
+  private lastFrameAt = 0
 
   private subscribers = new Map<string, Subscriber>()
   private postTimestamps: number[] = []
@@ -155,6 +160,7 @@ export class PreviewStreamPump {
   constructor(options: PreviewStreamPumpOptions = {}) {
     this.onChunk = options.onChunk
     this.onState = options.onState
+    this.onExpired = options.onExpired
   }
 
   setTarget(target: PreviewTarget | null): PreviewPanelState {
@@ -196,7 +202,7 @@ export class PreviewStreamPump {
   }
 
   /** Registers/renews a panel's push subscription so frames arrive via `orca.panels.post` with zero polling requests. */
-  subscribe(panelId: string, active: boolean): PreviewPanelState {
+  subscribe(panelId: string, active: boolean, reset = false): PreviewPanelState {
     const id = panelId || 'default'
     if (!active) {
       this.subscribers.delete(id)
@@ -206,11 +212,28 @@ export class PreviewStreamPump {
     const existing = this.subscribers.get(id)
     this.subscribers.set(id, {
       expiresAt: Date.now() + SUBSCRIBER_TTL_MS,
-      lastPushedSeq: existing?.lastPushedSeq ?? 0
+      lastPushedSeq: reset || !existing ? 0 : existing.lastPushedSeq
     })
     if (this.target) {
+      if (
+        reset &&
+        this.streamReq &&
+        this.lastFrameAt < this.streamStartedAt &&
+        Date.now() - this.streamStartedAt > 2_000
+      ) {
+        const stale = this.streamReq
+        this.streamReq = null
+        stale.destroy()
+      }
+      if (!this.streamReq && !this.snapshotTimer && this.target.hasMjpeg) {
+        this.mode = 'mjpeg'
+      }
       this.ensureUpstream()
-      this.flushPush()
+      // Defer push by one tick so the `preview.subscribe` RPC response lands before pushed frame chunks.
+      const t = setTimeout(() => {
+        if (this.hasLiveSubscribers()) this.flushPush()
+      }, 10)
+      ;(t as { unref?: () => void }).unref?.()
     }
     return this.state()
   }
@@ -243,6 +266,7 @@ export class PreviewStreamPump {
     duoInner?: boolean
   ): void {
     this.seq++
+    this.lastFrameAt = Date.now()
     this.frames.set(this.seq, { seq: this.seq, b64, mime, mode, ...(duoInner ? { duoInner: true } : {}) })
     while (this.frames.size > FRAME_RING_SIZE) {
       const oldest = this.frames.keys().next().value
@@ -351,8 +375,14 @@ export class PreviewStreamPump {
 
   private startMjpegStream(): void {
     if (this.streamReq || !this.target || !this.target.hasMjpeg) return
+    this.streamStartedAt = Date.now()
     const streamUrl = `${this.target.previewUrl}/stream`
     const req = httpRequest(streamUrl, (res) => {
+      if (res.statusCode === 404 || res.statusCode === 410) {
+        res.resume()
+        this.handleExpiredSession()
+        return
+      }
       if ((res.statusCode ?? 500) >= 400) {
         res.resume()
         this.streamReq = null
@@ -475,6 +505,10 @@ export class PreviewStreamPump {
     const res = await fetch(`${this.target.previewUrl}/frame.png?t=${Date.now()}`, {
       signal: AbortSignal.timeout(8_000)
     })
+    if (res.status === 404 || res.status === 410) {
+      this.handleExpiredSession()
+      return
+    }
     if (!res.ok) {
       const data = (await res.json().catch(() => ({}))) as { error?: string }
       throw new Error(data.error || `Snapshot failed (HTTP ${res.status})`)
@@ -506,6 +540,7 @@ export class PreviewStreamPump {
         seq: cached.seq,
         mime: cached.mime,
         mode: cached.mode,
+        ...(cached.duoInner ? { duoInner: true } : {}),
         chunk: cached.b64.slice(params.offset, params.offset + chunkSize),
         totalLength: cached.b64.length
       }
@@ -549,6 +584,7 @@ export class PreviewStreamPump {
       seq: latest.seq,
       mime: latest.mime,
       mode: latest.mode,
+      ...(latest.duoInner ? { duoInner: true } : {}),
       chunk: latest.b64.slice(0, chunkSize),
       totalLength: latest.b64.length
     }
@@ -619,6 +655,20 @@ export class PreviewStreamPump {
       return { ok: true }
     } catch (e) {
       return { ok: false, error: (e as Error).message }
+    }
+  }
+
+  private handleExpiredSession(): void {
+    const expired = this.target
+    this.stopStream()
+    this.target = null
+    this.frames.clear()
+    this.seq = 0
+    this.lastError = 'Preview session expired — reconnecting…'
+    if (expired && this.onExpired) {
+      this.onExpired(expired)
+    } else {
+      this.notifySubscribersState()
     }
   }
 

@@ -31,7 +31,7 @@ declare module 'orca' {
     'preview.state': { output: PreviewPanelState }
     /** Registers or renews a Device Preview panel's push subscription (heartbeat every ~4.5s). */
     'preview.subscribe': {
-      input: { active: boolean }
+      input: { active: boolean; reset?: boolean }
       output: PreviewPanelState
     }
     /** Pull fallback for fetching a single live frame chunk. */

@@ -238,12 +238,26 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
 
   const remoteManager = new RemoteManager(readRemoteSettings)
+  let lastRemotePreview: { workspace: WorkspaceInfo; dest: Destination } | null = null
+  let renewingPreview: Promise<void> | null = null
   const previewPump = new PreviewStreamPump({
     onChunk: (panelId, chunk) => {
       orca.panels.post('preview.chunk', toJson(chunk), { panel: panelId })
     },
     onState: (panelId, state) => {
       orca.panels.post('preview.changed', toJson(state), { panel: panelId })
+    },
+    onExpired: () => {
+      if (renewingPreview || !lastRemotePreview) return
+      const { workspace, dest } = lastRemotePreview
+      renewingPreview = openRemotePreview(workspace, dest, undefined, false)
+        .then(() => undefined)
+        .catch(() => {
+          orca.panels.post('preview.changed', toJson(previewPump.state()))
+        })
+        .finally(() => {
+          renewingPreview = null
+        })
     }
   })
 
@@ -1166,6 +1180,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     const env = workspace.environment!
     const backend = existingBackend ?? (await remoteManager.resolve(env).catch(() => null))
     if (backend?.preparePreview) {
+      lastRemotePreview = { workspace, dest }
       const prep = await backend.preparePreview({
         udid: dest.udid,
         workspaceId: workspace.id,
@@ -1468,7 +1483,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (active && !previewPump.state().active) {
       await autoAttachRunningPreview().catch(() => undefined)
     }
-    return toJson(previewPump.subscribe(ctx.panel.id, active))
+    return toJson(previewPump.subscribe(ctx.panel.id, active, Boolean(input?.reset)))
   })
   orca.panels.handle('preview.frame', async (input) => toJson(await previewPump.nextFrame(input ?? {})))
   orca.panels.handle('preview.input', async (input) => toJson(await previewPump.sendInput(input ?? {})))
