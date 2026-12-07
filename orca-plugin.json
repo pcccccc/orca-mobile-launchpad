@@ -17,8 +17,8 @@
         "id": "launchpad",
         "title": "Mobile Launchpad",
         "icon": "rocket",
-        "entry": "src/panel.tsx",
-        "ui": "components"
+        "entry": "src/launchpad-panel.html",
+        "ui": "html"
       },
       {
         "id": "preview",

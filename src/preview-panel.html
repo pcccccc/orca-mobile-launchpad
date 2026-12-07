@@ -59,7 +59,7 @@
   /* ── Top Device Hub Header (Frameless + Floating Glass Pills) ────────────────────────────── */
   header {
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
-    padding: 10px 14px 6px;
+    padding: 12px 16px 6px;
     flex-shrink: 0; z-index: 20; position: relative;
   }
   .meta-wrap { display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -1288,13 +1288,15 @@ async function captureScreenshot() {
     const slug = ((current && current.deviceName) || 'device').replace(/[^a-zA-Z0-9_-]+/g, '-');
     const name = slug + '-' + new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19) + '.png';
     if (window.orca.files && window.orca.files.saveAs) {
-      const saved = await window.orca.files.saveAs({
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const res = await window.orca.files.saveAs({
         suggestedName: name,
-        data: b64,
-        encoding: 'base64',
-        filters: [{ name: 'PNG Image', extensions: ['png'] }]
+        mimeType: 'image/png',
+        data: bytes
       });
-      if (saved && saved.saved) toast('Saved screenshot');
+      if (res && res.status === 'saved') toast('Saved screenshot');
     } else {
       const a = document.createElement('a');
       a.href = dataUrl;
