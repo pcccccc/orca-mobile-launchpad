@@ -262,8 +262,32 @@ async function captureFramePng(session: PreviewSession): Promise<Buffer> {
   }
 }
 
-const ALLOWED_BUTTONS = new Set(['home', 'side_button', 'app_switcher', 'swipe_home', 'lock', 'back', 'recents', 'power', 'volume_up', 'volume_down'])
+const ALLOWED_BUTTONS = new Set([
+  // iOS / iPhone Duo
+  'home',
+  'side_button',
+  'app_switcher',
+  'swipe_home',
+  'lock',
+  'siri',
+  // Android
+  'back',
+  'recents',
+  'power',
+  'volume_up',
+  'volume_down',
+  // Apple TV (Siri Remote)
+  'menu',
+  'select',
+  'up',
+  'down',
+  'left',
+  'right',
+  'play_pause',
+  'tv'
+])
 const ALLOWED_ORIENTATIONS = new Set(['portrait', 'landscape_left', 'landscape_right', 'portrait_upside_down'])
+const ALLOWED_APPEARANCES = new Set(['light', 'dark'])
 
 async function runOrcaEmulatorCmd(orcaBin: string, args: string[], timeoutMs = 10_000): Promise<void> {
   try {
@@ -369,6 +393,24 @@ async function dispatchPreviewInput(session: PreviewSession, body: Record<string
     const orientation = String(body.orientation ?? '')
     if (!ALLOWED_ORIENTATIONS.has(orientation)) throw Object.assign(new Error(`Unsupported orientation: ${orientation}`), { status: 400 })
     await runOrca(['emulator', 'rotate', orientation, ...scope])
+    return
+  }
+  if (action === 'fold') {
+    const rawAngle = Number(body.angle)
+    if (!Number.isFinite(rawAngle)) throw Object.assign(new Error('Invalid fold angle'), { status: 400 })
+    const deg = Math.round(Math.max(0, Math.min(180, rawAngle)))
+    await runOrca(['emulator', 'exec', '--command', `fold ${deg}`, ...scope])
+    return
+  }
+  if (action === 'appearance') {
+    const style = String(body.style ?? '')
+    if (!ALLOWED_APPEARANCES.has(style)) throw Object.assign(new Error(`Unsupported appearance: ${style}`), { status: 400 })
+    if (process.env.MOBILE_LAUNCHPAD_DISABLE_ORCA_CLI === '1') return
+    if (session.platform === 'android') {
+      await runOrca(['emulator', 'exec', '--command', `cmd uimode night ${style === 'dark' ? 'yes' : 'no'}`, ...scope])
+    } else {
+      await exec('xcrun', ['simctl', 'ui', session.udid, 'appearance', style], { timeoutMs: 8_000 })
+    }
     return
   }
   throw Object.assign(new Error(`Unknown input action: ${action}`), { status: 400 })

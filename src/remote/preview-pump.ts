@@ -17,6 +17,7 @@ export type PreviewTarget = {
 }
 
 export type PreviewOrientation = 'portrait' | 'landscape_left' | 'landscape_right'
+export type PreviewAppearance = 'light' | 'dark'
 
 export type PreviewPanelState = {
   active: boolean
@@ -24,8 +25,11 @@ export type PreviewPanelState = {
   host?: string
   platform?: Platform
   osFamily?: AppleOsFamily
+  isFoldable?: boolean
   mode?: 'mjpeg' | 'snapshot'
   orientation?: PreviewOrientation
+  hingeAngle?: number
+  appearance?: PreviewAppearance
   previewUrl?: string
   error?: string
 }
@@ -60,6 +64,8 @@ export class PreviewStreamPump {
   private streamReq: ClientRequest | null = null
   private mode: 'mjpeg' | 'snapshot' = 'mjpeg'
   private orientation: PreviewOrientation = 'portrait'
+  private hingeAngle = 180
+  private appearance: PreviewAppearance = 'light'
   private seq = 0
   private frames = new Map<number, CachedFrame>()
   private lastError: string | undefined
@@ -75,19 +81,24 @@ export class PreviewStreamPump {
     this.lastError = undefined
     this.mode = target?.hasMjpeg ? 'mjpeg' : 'snapshot'
     this.orientation = 'portrait'
+    this.hingeAngle = 180
+    this.appearance = 'light'
     return this.state()
   }
 
   state(): PreviewPanelState {
     if (!this.target) return { active: false, ...(this.lastError ? { error: this.lastError } : {}) }
+    const isFoldable = this.target.platform === 'ios' && /\bduo\b|\bfold\b/i.test(this.target.deviceName)
     return {
       active: true,
       deviceName: this.target.deviceName,
       host: this.target.host,
       platform: this.target.platform,
       ...(this.target.osFamily ? { osFamily: this.target.osFamily } : {}),
+      ...(isFoldable ? { isFoldable: true, hingeAngle: this.hingeAngle } : {}),
       mode: this.mode,
       orientation: this.orientation,
+      appearance: this.appearance,
       previewUrl: this.target.previewUrl,
       ...(this.lastError ? { error: this.lastError } : {})
     }
@@ -289,6 +300,12 @@ export class PreviewStreamPump {
           payload.orientation === 'landscape_right')
       ) {
         this.orientation = payload.orientation
+      }
+      if (payload.action === 'fold' && Number.isFinite(Number(payload.angle))) {
+        this.hingeAngle = Math.round(Math.max(0, Math.min(180, Number(payload.angle))))
+      }
+      if (payload.action === 'appearance' && (payload.style === 'light' || payload.style === 'dark')) {
+        this.appearance = payload.style
       }
       return { ok: true }
     } catch (e) {
