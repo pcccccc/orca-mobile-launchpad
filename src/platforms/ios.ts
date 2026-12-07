@@ -243,17 +243,57 @@ else
 fi
 
 BUILD_SETTINGS=$(xcb -showBuildSettings 2> /dev/null)
-PRODUCTS=$(printf '%s\n' "$BUILD_SETTINGS" | awk -F ' = ' '/^ *TARGET_BUILD_DIR = /{print $2; exit}')
-FULL_PRODUCT=$(printf '%s\n' "$BUILD_SETTINGS" | awk -F ' = ' '/^ *FULL_PRODUCT_NAME = /{print $2; exit}')
+# Multi-target / CocoaPods workspaces emit build settings for every dependency target (often a
+# Pods_*.framework first). Score each target block and pick the .app application matching $SCHEME.
+PARSED_PRODUCT=$(printf '%s\n' "$BUILD_SETTINGS" | awk -v scheme="$SCHEME" '
+  function flush() {
+    d = (dir != "" ? dir : bdir)
+    if (d != "" && (full ~ /\.app$/ || ext == "app")) {
+      score = 1
+      if (ptype == "com.apple.product-type.application") score += 10
+      if (tname == scheme || full == scheme ".app" || pname == scheme) score += 20
+      if (score > best_score) {
+        best_score = score
+        best_dir = d
+        best_full = (full != "" ? full : (pname != "" ? pname ".app" : ""))
+      }
+    }
+    if (d != "" && fallback_dir == "") fallback_dir = d
+  }
+  /^Build settings for action .* and target / {
+    flush()
+    tname = $0
+    sub(/^Build settings for action .* and target /, "", tname)
+    sub(/:[ \t]*$/, "", tname)
+    dir = ""; bdir = ""; full = ""; ext = ""; ptype = ""; pname = ""
+    next
+  }
+  /^ *TARGET_BUILD_DIR = / { v = $0; sub(/^ *TARGET_BUILD_DIR = /, "", v); dir = v; next }
+  /^ *BUILT_PRODUCTS_DIR = / { v = $0; sub(/^ *BUILT_PRODUCTS_DIR = /, "", v); bdir = v; next }
+  /^ *FULL_PRODUCT_NAME = / { v = $0; sub(/^ *FULL_PRODUCT_NAME = /, "", v); full = v; next }
+  /^ *WRAPPER_EXTENSION = / { v = $0; sub(/^ *WRAPPER_EXTENSION = /, "", v); ext = v; next }
+  /^ *PRODUCT_TYPE = / { v = $0; sub(/^ *PRODUCT_TYPE = /, "", v); ptype = v; next }
+  /^ *PRODUCT_NAME = / { v = $0; sub(/^ *PRODUCT_NAME = /, "", v); pname = v; next }
+  END {
+    flush()
+    out_dir = (best_dir != "" ? best_dir : fallback_dir)
+    printf "%s\t%s\n", out_dir, best_full
+  }
+')
+IFS=$'\t' read -r PRODUCTS FULL_PRODUCT <<EOF
+$PARSED_PRODUCT
+EOF
 [ -d "$PRODUCTS" ] || fail "Scheme $SCHEME builds no app (is it a library or package scheme?). Pick an app scheme under Build."
 APP=""
-if [ -n "$FULL_PRODUCT" ] && [ -d "$PRODUCTS/$FULL_PRODUCT" ]; then
-  APP="$PRODUCTS/$FULL_PRODUCT"
-elif [ -d "$PRODUCTS/$SCHEME.app" ]; then
+case "$FULL_PRODUCT" in
+  *.app) [ -d "$PRODUCTS/$FULL_PRODUCT" ] && APP="$PRODUCTS/$FULL_PRODUCT" ;;
+esac
+if [ -z "$APP" ] && [ -d "$PRODUCTS/$SCHEME.app" ]; then
   APP="$PRODUCTS/$SCHEME.app"
-else
+elif [ -z "$APP" ]; then
   APP=$(ls -td "$PRODUCTS"/*.app 2> /dev/null | head -1)
 fi
+case "$APP" in *.app) ;; *) APP="" ;; esac
 [ -d "$APP" ] || fail "Scheme $SCHEME builds no .app in $PRODUCTS. Pick an app scheme under Build."
 BUNDLE_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist" 2> /dev/null)
 EXECUTABLE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist" 2> /dev/null)

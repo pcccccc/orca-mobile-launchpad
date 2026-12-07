@@ -1,4 +1,6 @@
+import { execFileSync } from 'node:child_process'
 import { assert, test } from 'orca/testing'
+import { RUN_SCRIPT } from './ios'
 import {
   compareVersions,
   extractBuildErrors,
@@ -206,4 +208,38 @@ test('formatLiveLog strips ANSI escapes, resolves CR progress overwrites, and ke
     formatLiveLog(raw),
     ['▸ Building AngelLive (Debug)', 'Downloading 100%', '[AngelLive] Compiling PlayerView.swift'].join('\n')
   )
+})
+
+test('iOS RUN_SCRIPT has valid bash syntax and picks the .app target over Pods frameworks', () => {
+  execFileSync('/bin/bash', ['-n'], { input: RUN_SCRIPT })
+  const awkMatch = /awk -v scheme="\$SCHEME" '([\s\S]*?)'\)/.exec(RUN_SCRIPT)
+  assert.ok(awkMatch, 'expected embedded awk product selector in RUN_SCRIPT')
+  const fixture = [
+    'Build settings for action build and target Pods-NPOnline-NPBaseKit:',
+    '    BUILT_PRODUCTS_DIR = /Users/me/Build/Products/Debug-iphonesimulator',
+    '    FULL_PRODUCT_NAME = Pods_NPOnline_NPBaseKit.framework',
+    '    PRODUCT_NAME = Pods_NPOnline_NPBaseKit',
+    '    PRODUCT_TYPE = com.apple.product-type.framework',
+    '    TARGET_BUILD_DIR = /Users/me/Build/Products/Debug-iphonesimulator',
+    '    WRAPPER_EXTENSION = framework',
+    'Build settings for action build and target NPWatch:',
+    '    BUILT_PRODUCTS_DIR = /Users/me/Build/Products/Debug-watchsimulator',
+    '    FULL_PRODUCT_NAME = NPWatch.app',
+    '    PRODUCT_NAME = NPWatch',
+    '    PRODUCT_TYPE = com.apple.product-type.application.watchapp2',
+    '    TARGET_BUILD_DIR = /Users/me/Build/Products/Debug-watchsimulator',
+    '    WRAPPER_EXTENSION = app',
+    'Build settings for action build and target NPMain:',
+    '    BUILT_PRODUCTS_DIR = /Users/me/Build/Products/Debug-iphonesimulator',
+    '    FULL_PRODUCT_NAME = NPMain.app',
+    '    PRODUCT_NAME = NPMain',
+    '    PRODUCT_TYPE = com.apple.product-type.application',
+    '    TARGET_BUILD_DIR = /Users/me/Build/Products/Debug-iphonesimulator',
+    '    WRAPPER_EXTENSION = app'
+  ].join('\n')
+  const out = execFileSync('/usr/bin/awk', ['-v', 'scheme=NPMain', awkMatch[1]!], {
+    input: fixture,
+    encoding: 'utf8'
+  }).trim()
+  assert.equal(out, '/Users/me/Build/Products/Debug-iphonesimulator\tNPMain.app')
 })
