@@ -5,7 +5,9 @@
 // by frame traffic), and disconnects automatically when no panel is visible.
 import { request as httpRequest, type ClientRequest } from 'node:http'
 import type { AppleOsFamily, Platform } from '../types'
-import { JpegScaler } from './jpeg-scaler'
+import { JpegScaler, type PreviewQuality } from './jpeg-scaler'
+
+export type { PreviewQuality }
 
 export type PreviewTarget = {
   previewUrl: string
@@ -32,6 +34,7 @@ export type PreviewPanelState = {
   orientation?: PreviewOrientation
   hingeAngle?: number
   appearance?: PreviewAppearance
+  quality?: PreviewQuality
   previewUrl?: string
   error?: string
 }
@@ -75,7 +78,7 @@ type Subscriber = {
 // Orca's `panels.post` contract: max 256 KiB per message, 200 messages per 10 seconds.
 const POST_CHUNK_CHARS = 220_000
 const POST_WINDOW_MS = 10_000
-const MAX_POSTS_PER_WINDOW = 175
+const MAX_POSTS_PER_WINDOW = 190
 const SUBSCRIBER_TTL_MS = 12_000
 const SNAPSHOT_INTERVAL_MS = 400
 
@@ -149,6 +152,7 @@ export class PreviewStreamPump {
       mode: this.mode,
       orientation: this.orientation,
       appearance: this.appearance,
+      quality: this.scaler.quality(),
       previewUrl: this.target.previewUrl,
       ...(this.lastError ? { error: this.lastError } : {})
     }
@@ -483,6 +487,20 @@ export class PreviewStreamPump {
   async sendInput(payload: Record<string, unknown>): Promise<{ ok: boolean; code?: string; error?: string }> {
     if (!this.target) return { ok: false, error: 'No active preview session' }
     this.bumpIdle()
+    if (payload.action === 'quality') {
+      const preset = payload.preset
+      if (preset !== 'fast' && preset !== 'balanced' && preset !== 'full') {
+        return { ok: false, error: 'Invalid quality preset' }
+      }
+      this.scaler.setQuality(preset)
+      if (this.lastRawFrame) {
+        const raw = this.lastRawFrame
+        this.scaler.submit(raw, (ready) => {
+          this.pushFrame(ready.toString('base64'), 'image/jpeg', 'mjpeg')
+        })
+      }
+      return { ok: true }
+    }
     try {
       const res = await fetch(`${this.target.previewUrl}/input`, {
         method: 'POST',

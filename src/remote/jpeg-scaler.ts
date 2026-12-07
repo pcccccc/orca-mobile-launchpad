@@ -1,26 +1,40 @@
 // Persistent macOS ImageIO hardware-subsampled JPEG downscaler for the Device Preview sidebar.
-// Turns 550 KB (2007x2853) iPhone Duo frames into ~85 KB crisp Retina (~960px) frames in ~35ms so
-// every frame fits in ONE single `orca.panels.post` (<256 KiB), quadrupling sidebar FPS from ~4.5 to ~18 fps.
-// Compiles once on demand via macOS `/usr/bin/swiftc` into `$TMPDIR/orca-launchpad/jpeg-scaler-v1`
+// Default "fast" (560p, 4x DCT subsample, q=0.60) turns 550 KB (2007x2853) iPhone Duo frames
+// into ~30 KB (~39 KB base64) in ~7 ms (~140 fps capacity), cutting IPC & GPU decode cost >10x.
+// Compiles once on demand via macOS `/usr/bin/swiftc` into `$TMPDIR/orca-launchpad/jpeg-scaler-v2`
 // and falls back transparently to raw passthrough if unavailable.
 import { spawn, type ChildProcessByStdio } from 'node:child_process'
-import type { Readable, Writable } from 'node:stream'
 import { access, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import type { Readable, Writable } from 'node:stream'
 import { exec } from '../exec'
 import { workDir } from '../platforms/runner'
 
-const SCALER_VERSION = 'v1'
-const SCALER_MAX_PX = 960
-const SCALER_QUALITY = 0.72
-const SCALE_THRESHOLD_BYTES = 155_000
+export type PreviewQuality = 'fast' | 'balanced' | 'full'
+
+type QualitySpec = {
+  maxPx: number
+  quality: number
+  subsample: number
+  minBytes: number
+}
+
+const QUALITY_SPECS: Record<Exclude<PreviewQuality, 'full'>, QualitySpec> = {
+  // 4x hardware DCT subsampling on 2007x2853 -> ~393x560 (~30 KB, ~7 ms/frame)
+  fast: { maxPx: 560, quality: 0.60, subsample: 4, minBytes: 45_000 },
+  // 2x hardware DCT subsampling -> ~506x720 (~55 KB, ~22 ms/frame)
+  balanced: { maxPx: 720, quality: 0.66, subsample: 2, minBytes: 75_000 }
+}
+
+const SCALER_VERSION = 'v2'
 
 const SWIFT_SOURCE = `import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-let maxPx = CommandLine.arguments.count > 1 ? (Int(CommandLine.arguments[1]) ?? 960) : 960
-let quality = CommandLine.arguments.count > 2 ? (Double(CommandLine.arguments[2]) ?? 0.72) : 0.72
+let maxPx = CommandLine.arguments.count > 1 ? (Int(CommandLine.arguments[1]) ?? 560) : 560
+let quality = CommandLine.arguments.count > 2 ? (Double(CommandLine.arguments[2]) ?? 0.60) : 0.60
+let sub = CommandLine.arguments.count > 3 ? (Int(CommandLine.arguments[3]) ?? 4) : 4
 
 func readExact(_ count: Int) -> Data? {
   var buf = Data()
@@ -37,7 +51,7 @@ let srcOpts: [CFString: Any] = [
   kCGImageSourceCreateThumbnailFromImageAlways: true,
   kCGImageSourceCreateThumbnailWithTransform: false,
   kCGImageSourceShouldCacheImmediately: false,
-  kCGImageSourceSubsampleFactor: 2,
+  kCGImageSourceSubsampleFactor: sub,
   kCGImageSourceThumbnailMaxPixelSize: maxPx
 ]
 let dstOpts: [CFString: Any] = [
@@ -114,24 +128,37 @@ async function resolveBinary(): Promise<string | null> {
 
 export class JpegScaler {
   private proc: ChildProcessByStdio<Writable, Readable, null> | null = null
+  private procPreset: PreviewQuality | null = null
+  private preset: PreviewQuality = 'fast'
   private outBuf: Buffer = Buffer.alloc(0)
   private inFlight: ((buf: Buffer) => void) | null = null
   private pending: Buffer | null = null
   private onScaled: ((buf: Buffer) => void) | null = null
   private closed = false
 
+  setQuality(preset: PreviewQuality): void {
+    if (this.preset === preset) return
+    this.preset = preset
+    this.resetProc()
+  }
+
+  quality(): PreviewQuality {
+    return this.preset
+  }
+
   /** Triggers background compilation without blocking the first few preview frames. */
   warmup(): void {
     void resolveBinary()
   }
 
-  /** Returns true when a raw JPEG is large enough to benefit from scaling into 1 IPC post (<220 KB b64). */
+  /** Returns true when a raw JPEG should be downscaled under the active preset. */
   shouldScale(jpeg: Buffer): boolean {
-    return jpeg.length > SCALE_THRESHOLD_BYTES
+    if (this.preset === 'full') return false
+    return jpeg.length > QUALITY_SPECS[this.preset].minBytes
   }
 
   /**
-   * Submits the latest oversized JPEG for asynchronous scaling (latest-frame-wins, single-flight).
+   * Submits the latest JPEG for asynchronous scaling (latest-frame-wins, single-flight).
    * If the native helper isn't compiled yet, emits the raw buffer immediately so there is zero startup delay.
    */
   submit(jpeg: Buffer, onResult: (scaled: Buffer) => void): void {
@@ -147,7 +174,6 @@ export class JpegScaler {
     }
     this.onScaled = onResult
     if (this.inFlight) {
-      // Overwrite queued frame so we never build up latency behind an in-flight scale.
       this.pending = jpeg
       return
     }
@@ -155,13 +181,20 @@ export class JpegScaler {
   }
 
   private ensureProc(): ChildProcessByStdio<Writable, Readable, null> | null {
-    if (this.closed || !cachedBinaryPath) return null
-    if (this.proc && !this.proc.killed && this.proc.exitCode === null) return this.proc
+    if (this.closed || !cachedBinaryPath || this.preset === 'full') return null
+    if (this.proc && this.procPreset === this.preset && !this.proc.killed && this.proc.exitCode === null) {
+      return this.proc
+    }
+    this.resetProc()
+    const spec = QUALITY_SPECS[this.preset]
     try {
-      const child = spawn(cachedBinaryPath, [String(SCALER_MAX_PX), String(SCALER_QUALITY)], {
-        stdio: ['pipe', 'pipe', 'ignore']
-      })
+      const child = spawn(
+        cachedBinaryPath,
+        [String(spec.maxPx), String(spec.quality), String(spec.subsample)],
+        { stdio: ['pipe', 'pipe', 'ignore'] }
+      )
       this.outBuf = Buffer.alloc(0)
+      this.procPreset = this.preset
       child.stdout.on('data', (chunk: Buffer) => {
         this.outBuf = this.outBuf.length ? Buffer.concat([this.outBuf, chunk]) : chunk
         while (this.outBuf.length >= 4) {
@@ -225,6 +258,7 @@ export class JpegScaler {
       }
       this.proc = null
     }
+    this.procPreset = null
     this.outBuf = Buffer.alloc(0)
     this.inFlight = null
     this.pending = null

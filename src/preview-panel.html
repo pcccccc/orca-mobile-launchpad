@@ -108,6 +108,13 @@
     background: var(--dh-glass-active); color: var(--dh-accent);
     border-color: rgba(10, 132, 255, 0.35);
   }
+  .res-btn {
+    height: 24px; padding: 0 7px; border-radius: 6px;
+    font-size: 10.5px; font-weight: 600; font-variant-numeric: tabular-nums;
+    color: var(--dh-muted); border-color: var(--dh-rim);
+    background: rgba(128, 136, 152, 0.08); margin-right: 2px;
+  }
+  .res-btn:hover { background: var(--dh-glass-hover); color: var(--dh-text); }
 
   .primary-btn {
     background: var(--dh-accent); color: #fff; border-radius: 8px;
@@ -378,6 +385,7 @@
       </div>
     </div>
     <div class="toolbar-group">
+      <button id="btn-quality" class="res-btn" style="display:none" title="Preview resolution: 560p (Fast) / 720p (Balanced) / Full">560p</button>
       <button id="btn-appearance" class="icon-btn" style="display:none" title="Toggle Light / Dark Appearance">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="8" cy="8" r="5.75"/>
@@ -605,6 +613,7 @@ const typeInputEl = document.getElementById('type-input');
 const hingeSliderEl = document.getElementById('hinge-slider');
 const hingeDegEl = document.getElementById('hinge-deg');
 const blockedBanner = document.getElementById('blocked-banner');
+const btnQuality = document.getElementById('btn-quality');
 const btnAppearance = document.getElementById('btn-appearance');
 const btnShot = document.getElementById('btn-shot');
 const btnPop = document.getElementById('btn-pop');
@@ -619,6 +628,7 @@ let orientation = 'portrait';
 let appliedRotation = null;
 let hingeAngle = 180;
 let appearance = 'light';
+let quality = 'fast';
 let lastFrameData = null;
 let toastTimer = null;
 let fpsIdleTimer = null;
@@ -662,6 +672,12 @@ function updateAppearanceButton() {
   btnAppearance.title = appearance === 'dark' ? 'Appearance: Dark (click for Light)' : 'Appearance: Light (click for Dark)';
 }
 
+function updateQualityButton() {
+  const labels = { fast: '560p', balanced: '720p', full: 'Full' };
+  btnQuality.textContent = labels[quality] || '560p';
+  btnQuality.title = 'Resolution: ' + btnQuality.textContent + ' (click to cycle 560p / 720p / Full)';
+}
+
 function updateHingeUI(angle) {
   hingeAngle = Math.round(Math.max(0, Math.min(180, Number(angle) || 0)));
   hingeSliderEl.value = String(hingeAngle);
@@ -689,6 +705,7 @@ function applyState(s) {
     emptyDescEl.textContent = (s && s.error) || 'Select a simulator or Android device in Mobile Launchpad, or click Connect below.';
     bezelWrapEl.classList.remove('visible');
     deckAreaEl.classList.remove('visible');
+    btnQuality.style.display = 'none';
     btnAppearance.style.display = 'none';
     btnShot.style.display = 'none';
     btnPop.style.display = 'none';
@@ -708,6 +725,7 @@ function applyState(s) {
   frameEl.className = isTv ? 'frame tv' : 'frame';
   deckAreaEl.classList.add('visible');
 
+  btnQuality.style.display = 'inline-flex';
   btnAppearance.style.display = 'inline-flex';
   btnShot.style.display = 'inline-flex';
   btnPop.style.display = s.previewUrl && window.orca.shell ? 'inline-flex' : 'none';
@@ -719,8 +737,10 @@ function applyState(s) {
 
   orientation = (s.orientation === 'landscape_left' || s.orientation === 'landscape_right') ? s.orientation : 'portrait';
   appearance = s.appearance === 'dark' ? 'dark' : 'light';
+  quality = (s.quality === 'balanced' || s.quality === 'full') ? s.quality : 'fast';
   updateRotateButtons();
   updateAppearanceButton();
+  updateQualityButton();
   updateHingeUI(typeof s.hingeAngle === 'number' ? s.hingeAngle : 180);
 }
 
@@ -1079,6 +1099,16 @@ hingeSliderEl.addEventListener('input', () => {
 });
 hingeSliderEl.addEventListener('change', () => {
   void setFoldAngle(Number(hingeSliderEl.value));
+});
+
+// ── Stream Resolution Toggle (560p Fast / 720p Balanced / Full Native) ────────────────────────
+btnQuality.addEventListener('click', async () => {
+  const order = ['fast', 'balanced', 'full'];
+  const next = order[(order.indexOf(quality) + 1) % order.length];
+  quality = next;
+  updateQualityButton();
+  toast('Resolution: ' + btnQuality.textContent);
+  await sendInput({ action: 'quality', preset: next });
 });
 
 // ── Light / Dark Appearance Toggle ────────────────────────────────────────────────────────────
