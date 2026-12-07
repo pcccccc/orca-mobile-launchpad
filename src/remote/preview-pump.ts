@@ -1,7 +1,7 @@
 // Worker-side live frame pump for the in-window Device Preview sidebar panel.
 // Streams MJPEG frames from a remote Bridge preview session (with automatic PNG snapshot fallback),
-// keeps only the freshest frame in memory, chunks large frames to stay well below IPC limits,
-// and automatically disconnects when the sidebar panel is hidden/idle.
+// retains a tiny ring buffer so chunked reads never drop frames mid-transfer, supports adaptive
+// single-shot IPC sizing, and automatically disconnects when the sidebar panel is hidden/idle.
 import { request as httpRequest, type ClientRequest } from 'node:http'
 import type { AppleOsFamily, Platform } from '../types'
 
@@ -37,7 +37,17 @@ export type PreviewFrameResponse = {
   error?: string
 }
 
-const CHUNK_CHARS = 160_000
+type CachedFrame = {
+  seq: number
+  b64: string
+  mime: 'image/jpeg' | 'image/png'
+  mode: 'mjpeg' | 'snapshot'
+}
+
+const DEFAULT_CHUNK_CHARS = 750_000
+const MIN_CHUNK_CHARS = 64_000
+const MAX_CHUNK_CHARS = 2_000_000
+const FRAME_RING_SIZE = 4
 const IDLE_STOP_MS = 5_000
 const SOI = Buffer.from([0xff, 0xd8])
 const EOI = Buffer.from([0xff, 0xd9])
@@ -47,8 +57,7 @@ export class PreviewStreamPump {
   private streamReq: ClientRequest | null = null
   private mode: 'mjpeg' | 'snapshot' = 'mjpeg'
   private seq = 0
-  private latestB64 = ''
-  private latestMime: 'image/jpeg' | 'image/png' = 'image/jpeg'
+  private frames = new Map<number, CachedFrame>()
   private lastError: string | undefined
   private waiters = new Set<() => void>()
   private idleTimer: ReturnType<typeof setTimeout> | undefined
@@ -58,7 +67,7 @@ export class PreviewStreamPump {
     this.stopStream()
     this.target = target
     this.seq = 0
-    this.latestB64 = ''
+    this.frames.clear()
     this.lastError = undefined
     this.mode = target?.hasMjpeg ? 'mjpeg' : 'snapshot'
     return this.state()
@@ -76,6 +85,17 @@ export class PreviewStreamPump {
       previewUrl: this.target.previewUrl,
       ...(this.lastError ? { error: this.lastError } : {})
     }
+  }
+
+  private pushFrame(b64: string, mime: 'image/jpeg' | 'image/png', mode: 'mjpeg' | 'snapshot'): void {
+    this.seq++
+    this.frames.set(this.seq, { seq: this.seq, b64, mime, mode })
+    while (this.frames.size > FRAME_RING_SIZE) {
+      const oldest = this.frames.keys().next().value
+      if (oldest !== undefined) this.frames.delete(oldest)
+      else break
+    }
+    this.notifyWaiters()
   }
 
   private bumpIdle(): void {
@@ -126,10 +146,7 @@ export class PreviewStreamPump {
           buf = buf.subarray(end + 2)
         }
         if (latestJpeg && latestJpeg.length > 100) {
-          this.latestB64 = latestJpeg.toString('base64')
-          this.latestMime = 'image/jpeg'
-          this.seq++
-          this.notifyWaiters()
+          this.pushFrame(latestJpeg.toString('base64'), 'image/jpeg', 'mjpeg')
         }
       })
       res.on('end', () => {
@@ -162,28 +179,35 @@ export class PreviewStreamPump {
       throw new Error(data.error || `Snapshot failed (HTTP ${res.status})`)
     }
     const bytes = Buffer.from(await res.arrayBuffer())
-    this.latestB64 = bytes.toString('base64')
-    this.latestMime = 'image/png'
-    this.seq++
     this.lastError = undefined
+    this.pushFrame(bytes.toString('base64'), 'image/png', 'snapshot')
   }
 
-  async nextFrame(params: { afterSeq?: number; seq?: number; offset?: number } = {}): Promise<PreviewFrameResponse> {
+  async nextFrame(
+    params: { afterSeq?: number; seq?: number; offset?: number; maxChunk?: number } = {}
+  ): Promise<PreviewFrameResponse> {
     if (!this.target) return { ok: false, error: 'No active preview session' }
     this.bumpIdle()
 
-    // Continuation chunk for an already-captured frame.
+    const chunkSize = Math.max(
+      MIN_CHUNK_CHARS,
+      Math.min(MAX_CHUNK_CHARS, Number(params.maxChunk) || DEFAULT_CHUNK_CHARS)
+    )
+
+    // Continuation chunk for an already-captured frame (served from ring buffer so incoming
+    // frames never corrupt or cancel an in-flight chunked transfer).
     if (params.seq && params.offset && params.offset > 0) {
-      if (params.seq !== this.seq || !this.latestB64) {
-        return { ok: false, error: 'Frame superseded' }
+      const cached = this.frames.get(params.seq)
+      if (!cached) {
+        return { ok: false, error: 'Frame expired' }
       }
       return {
         ok: true,
-        seq: this.seq,
-        mime: this.latestMime,
-        mode: this.mode,
-        chunk: this.latestB64.slice(params.offset, params.offset + CHUNK_CHARS),
-        totalLength: this.latestB64.length
+        seq: cached.seq,
+        mime: cached.mime,
+        mode: cached.mode,
+        chunk: cached.b64.slice(params.offset, params.offset + chunkSize),
+        totalLength: cached.b64.length
       }
     }
 
@@ -195,7 +219,7 @@ export class PreviewStreamPump {
           const timer = setTimeout(() => {
             this.waiters.delete(wake)
             resolveWait()
-          }, 1_200)
+          }, 1_000)
           ;(timer as { unref?: () => void }).unref?.()
           const wake = () => {
             clearTimeout(timer)
@@ -206,28 +230,27 @@ export class PreviewStreamPump {
       }
     }
 
-    if (this.mode === 'snapshot' || this.seq <= afterSeq) {
-      if (this.mode === 'snapshot') {
-        try {
-          await this.fetchSnapshotFrame()
-        } catch (e) {
-          this.lastError = (e as Error).message
-          return { ok: false, error: this.lastError }
-        }
+    if (this.mode === 'snapshot') {
+      try {
+        await this.fetchSnapshotFrame()
+      } catch (e) {
+        this.lastError = (e as Error).message
+        return { ok: false, error: this.lastError }
       }
     }
 
-    if (!this.latestB64 || this.seq <= afterSeq) {
+    const latest = this.frames.get(this.seq)
+    if (!latest || latest.seq <= afterSeq) {
       return { ok: true, seq: 0 }
     }
 
     return {
       ok: true,
-      seq: this.seq,
-      mime: this.latestMime,
-      mode: this.mode,
-      chunk: this.latestB64.slice(0, CHUNK_CHARS),
-      totalLength: this.latestB64.length
+      seq: latest.seq,
+      mime: latest.mime,
+      mode: latest.mode,
+      chunk: latest.b64.slice(0, chunkSize),
+      totalLength: latest.b64.length
     }
   }
 
@@ -275,7 +298,7 @@ export class PreviewStreamPump {
   close(): void {
     this.stopStream()
     this.target = null
-    this.latestB64 = ''
+    this.frames.clear()
     this.seq = 0
   }
 }

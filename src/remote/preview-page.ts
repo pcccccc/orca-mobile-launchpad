@@ -280,19 +280,32 @@ img.addEventListener('pointermove', (ev) => {
   drag.lastPy = pt.py;
 });
 
+function interpolateSwipe(p1, p2, steps) {
+  const pts = [];
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    pts.push({
+      x: Number((p1.x + (p2.x - p1.x) * t).toFixed(4)),
+      y: Number((p1.y + (p2.y - p1.y) * t).toFixed(4))
+    });
+  }
+  return pts;
+}
+
 function finishDrag(ev) {
   if (!drag) return;
   const state = drag;
   drag = null;
   const pt = normCoords(ev);
   const dist = Math.hypot(ev.clientX - state.startX, ev.clientY - state.startY);
-  if (dist < 10 || state.points.length < 2) {
+  if (dist < 8) {
     const p = pt || { x: state.points[0].x, y: state.points[0].y, px: state.lastPx, py: state.lastPy };
     showRipple(p.px, p.py);
     void sendInput({ action: 'tap', x: p.x, y: p.y });
   } else {
-    if (pt) state.points.push({ x: pt.x, y: pt.y });
-    void sendInput({ action: 'gesture', points: state.points });
+    const endPt = pt ? { x: pt.x, y: pt.y } : state.points[state.points.length - 1];
+    const pts = state.points.length >= 8 ? [...state.points, endPt] : interpolateSwipe(state.points[0], endPt, 10);
+    void sendInput({ action: 'gesture', points: pts });
   }
 }
 img.addEventListener('pointerup', finishDrag);
@@ -305,9 +318,10 @@ img.addEventListener('wheel', (ev) => {
   const pt = normCoords(ev);
   if (!pt) return;
   wheelLock = true;
-  const dy = ev.deltaY > 0 ? -0.25 : 0.25;
-  const y2 = Math.max(0.05, Math.min(0.95, pt.y + dy));
-  void sendInput({ action: 'gesture', points: [{ x: pt.x, y: pt.y }, { x: pt.x, y: Number(y2.toFixed(4)) }] })
+  const dy = ev.deltaY > 0 ? -0.32 : 0.32;
+  const y2 = Math.max(0.06, Math.min(0.94, pt.y + dy));
+  const pts = interpolateSwipe({ x: pt.x, y: pt.y }, { x: pt.x, y: Number(y2.toFixed(4)) }, 10);
+  void sendInput({ action: 'gesture', points: pts })
     .finally(() => setTimeout(() => { wheelLock = false; }, 160));
 }, { passive: false });
 

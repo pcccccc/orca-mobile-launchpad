@@ -68,8 +68,13 @@
   .frame.tv { border-radius: 10px; }
   #screen {
     display: block; max-width: 100%; max-height: calc(100vh - 106px);
-    width: auto; height: auto; object-fit: contain;
-    cursor: pointer; touch-action: none; -webkit-user-drag: none;
+    width: auto; height: auto;
+    cursor: pointer; touch-action: none;
+  }
+  #drag-dot {
+    position: absolute; width: 18px; height: 18px; border-radius: 50%;
+    border: 2px solid rgba(59,130,246,0.95); background: rgba(59,130,246,0.3);
+    transform: translate(-50%, -50%); pointer-events: none; display: none;
   }
   .ripple {
     position: absolute; width: 26px; height: 26px; border-radius: 50%;
@@ -127,7 +132,7 @@
       </div>
     </div>
     <div class="actions">
-      <button id="btn-pop" style="display:none" title="Open in external browser">Pop out</button>
+      <button id="btn-pop" style="display:none" title="Open native MJPEG stream in browser">Pop out</button>
       <button id="btn-refresh" title="Reconnect preview">Reload</button>
     </div>
   </header>
@@ -144,7 +149,8 @@
       <button id="btn-connect" class="primary">Connect Preview</button>
     </div>
     <div id="frame" class="frame">
-      <img id="screen" alt="Live device screen" draggable="false" />
+      <canvas id="screen" width="390" height="844"></canvas>
+      <div id="drag-dot"></div>
     </div>
     <div id="toast" class="toast"></div>
   </main>
@@ -168,7 +174,9 @@ const emptyEl = document.getElementById('empty');
 const emptyTitleEl = document.getElementById('empty-title');
 const emptyDescEl = document.getElementById('empty-desc');
 const frameEl = document.getElementById('frame');
-const screenEl = document.getElementById('screen');
+const canvasEl = document.getElementById('screen');
+const ctx = canvasEl.getContext('2d', { alpha: false });
+const dragDot = document.getElementById('drag-dot');
 const controlsEl = document.getElementById('controls');
 const blockedBanner = document.getElementById('blocked-banner');
 const btnPop = document.getElementById('btn-pop');
@@ -180,14 +188,27 @@ const toastEl = document.getElementById('toast');
 let current = null;
 let running = false;
 let lastSeq = 0;
+let maxChunk = 750000;
 let landscape = false;
 let toastTimer = null;
+const frameTimes = [];
 
 function toast(msg) {
   toastEl.textContent = msg;
   toastEl.classList.add('show');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2200);
+}
+
+function updateFpsLabel(mode) {
+  const now = performance.now();
+  frameTimes.push(now);
+  while (frameTimes.length && now - frameTimes[0] > 1500) frameTimes.shift();
+  const fps = frameTimes.length > 1
+    ? Math.round(((frameTimes.length - 1) * 1000) / Math.max(1, now - frameTimes[0]))
+    : 0;
+  const tag = mode === 'mjpeg' ? (fps ? 'Live · ' + fps + ' fps' : 'Live') : 'Snapshot';
+  if (current) subEl.textContent = tag + ' · ' + (current.host || 'local');
 }
 
 function applyState(s) {
@@ -198,7 +219,7 @@ function applyState(s) {
     subEl.textContent = s && s.error ? s.error : 'Idle';
     emptyEl.style.display = 'flex';
     emptyTitleEl.textContent = s && s.error ? 'Preview unavailable' : 'No active preview';
-    emptyDescEl.textContent = (s && s.error) || "Select a simulator or Android device in Mobile Launchpad, or click Connect below.";
+    emptyDescEl.textContent = (s && s.error) || 'Select a simulator or Android device in Mobile Launchpad, or click Connect below.';
     frameEl.className = 'frame';
     controlsEl.className = '';
     btnPop.style.display = 'none';
@@ -224,18 +245,54 @@ function applyState(s) {
   btnRotate.style.display = s.osFamily === 'tvos' ? 'none' : 'inline-flex';
 }
 
+function base64ToBlob(b64, mime) {
+  const bin = atob(b64);
+  const len = bin.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) bytes[i] = bin.charCodeAt(i);
+  return new Blob([bytes], { type: mime });
+}
+
+async function drawBase64Frame(b64, mime) {
+  const blob = base64ToBlob(b64, mime);
+  const bitmap = await createImageBitmap(blob);
+  try {
+    if (canvasEl.width !== bitmap.width || canvasEl.height !== bitmap.height) {
+      canvasEl.width = bitmap.width;
+      canvasEl.height = bitmap.height;
+    }
+    ctx.drawImage(bitmap, 0, 0);
+  } finally {
+    bitmap.close();
+  }
+}
+
 async function fetchFullFrame(afterSeq) {
-  const first = await window.orca.plugin.request('preview.frame', { afterSeq }, { timeoutMs: 8000 });
+  let first;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      first = await window.orca.plugin.request('preview.frame', { afterSeq, maxChunk }, { timeoutMs: 8000 });
+      break;
+    } catch (e) {
+      if ((e && e.code === 'too_large') || /too[_ ]large/i.test(String(e && e.message))) {
+        const next = Math.max(64000, Math.floor(maxChunk / 2));
+        if (next === maxChunk) throw e;
+        maxChunk = next;
+        continue;
+      }
+      throw e;
+    }
+  }
   if (!first || !first.ok || !first.seq) return first;
   let b64 = first.chunk || '';
   let offset = b64.length;
   while (first.totalLength && offset < first.totalLength) {
     const part = await window.orca.plugin.request(
       'preview.frame',
-      { seq: first.seq, offset },
+      { seq: first.seq, offset, maxChunk },
       { timeoutMs: 5000 }
     );
-    if (!part || !part.ok || !part.chunk) break;
+    if (!part || !part.ok || !part.chunk) return { ok: true, seq: 0 };
     b64 += part.chunk;
     offset = b64.length;
   }
@@ -245,30 +302,38 @@ async function fetchFullFrame(afterSeq) {
 async function pumpLoop() {
   if (running) return;
   running = true;
+  let pendingDraw = Promise.resolve();
   while (running) {
     if (document.visibilityState === 'hidden' || !current || !current.active) {
-      await new Promise((r) => setTimeout(r, 350));
+      await new Promise((r) => setTimeout(r, 300));
       continue;
     }
     try {
       const frame = await fetchFullFrame(lastSeq);
       if (frame && frame.ok && frame.b64) {
         lastSeq = frame.seq;
-        screenEl.src = 'data:' + frame.mime + ';base64,' + frame.b64;
-        dot.className = frame.mode === 'mjpeg' ? 'dot live' : 'dot poll';
-        if (current) {
-          subEl.textContent = (frame.mode === 'mjpeg' ? 'Live' : 'Snapshot') + ' · ' + (current.host || 'local');
-        }
+        // Overlap GPU decode of frame N with IPC fetch of frame N+1, while keeping draw order strict.
+        await pendingDraw;
+        pendingDraw = drawBase64Frame(frame.b64, frame.mime).then(() => {
+          dot.className = frame.mode === 'mjpeg' ? 'dot live' : 'dot poll';
+          updateFpsLabel(frame.mode);
+        });
       } else if (frame && frame.error) {
+        await pendingDraw;
         dot.className = 'dot err';
         subEl.textContent = frame.error;
-        await new Promise((r) => setTimeout(r, 900));
+        await new Promise((r) => setTimeout(r, 700));
       } else {
-        await new Promise((r) => setTimeout(r, 120));
+        await new Promise((r) => setTimeout(r, 25));
       }
     } catch (e) {
+      await pendingDraw;
+      if (e && e.code === 'rate_limited') {
+        await new Promise((r) => setTimeout(r, Math.max(40, Math.min(500, Number(e.retryAfterMs) || 80))));
+        continue;
+      }
       dot.className = 'dot err';
-      await new Promise((r) => setTimeout(r, 900));
+      await new Promise((r) => setTimeout(r, 500));
     }
   }
 }
@@ -281,6 +346,7 @@ async function refreshState(forceAttach) {
     }
     const s = await window.orca.plugin.request('preview.state', undefined, { timeoutMs: 15000 });
     lastSeq = 0;
+    frameTimes.length = 0;
     applyState(s);
     if (s && s.active) void pumpLoop();
   } catch (e) {
@@ -313,7 +379,7 @@ async function sendInput(payload) {
 }
 
 function normCoords(ev) {
-  const r = screenEl.getBoundingClientRect();
+  const r = canvasEl.getBoundingClientRect();
   if (!r.width || !r.height) return null;
   const x = Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width));
   const y = Math.max(0, Math.min(1, (ev.clientY - r.top) / r.height));
@@ -330,19 +396,36 @@ function showRipple(px, py) {
   setTimeout(() => el.remove(), 260);
 }
 
+function interpolateSwipe(p1, p2, steps) {
+  const pts = [];
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    pts.push({
+      x: Number((p1.x + (p2.x - p1.x) * t).toFixed(4)),
+      y: Number((p1.y + (p2.y - p1.y) * t).toFixed(4))
+    });
+  }
+  return pts;
+}
+
 let drag = null;
-screenEl.addEventListener('pointerdown', (ev) => {
+canvasEl.addEventListener('pointerdown', (ev) => {
   if (ev.button !== 0) return;
   const pt = normCoords(ev);
   if (!pt) return;
-  screenEl.setPointerCapture(ev.pointerId);
+  canvasEl.setPointerCapture(ev.pointerId);
   drag = { startX: ev.clientX, startY: ev.clientY, points: [{ x: pt.x, y: pt.y }], lastPx: pt.px, lastPy: pt.py };
+  dragDot.style.left = pt.px + 'px';
+  dragDot.style.top = pt.py + 'px';
+  dragDot.style.display = 'block';
 });
 
-screenEl.addEventListener('pointermove', (ev) => {
+canvasEl.addEventListener('pointermove', (ev) => {
   if (!drag) return;
   const pt = normCoords(ev);
   if (!pt) return;
+  dragDot.style.left = pt.px + 'px';
+  dragDot.style.top = pt.py + 'px';
   const last = drag.points[drag.points.length - 1];
   if (Math.hypot(pt.x - last.x, pt.y - last.y) >= 0.015 && drag.points.length < 24) {
     drag.points.push({ x: pt.x, y: pt.y });
@@ -355,31 +438,37 @@ function finishDrag(ev) {
   if (!drag) return;
   const st = drag;
   drag = null;
+  dragDot.style.display = 'none';
   const pt = normCoords(ev);
   const dist = Math.hypot(ev.clientX - st.startX, ev.clientY - st.startY);
-  if (dist < 10 || st.points.length < 2) {
+  if (dist < 8) {
     const p = pt || { x: st.points[0].x, y: st.points[0].y, px: st.lastPx, py: st.lastPy };
     showRipple(p.px, p.py);
     void sendInput({ action: 'tap', x: p.x, y: p.y });
   } else {
-    if (pt) st.points.push({ x: pt.x, y: pt.y });
-    void sendInput({ action: 'gesture', points: st.points });
+    const endPt = pt ? { x: pt.x, y: pt.y } : st.points[st.points.length - 1];
+    const pts = st.points.length >= 8 ? [...st.points, endPt] : interpolateSwipe(st.points[0], endPt, 10);
+    void sendInput({ action: 'gesture', points: pts });
   }
 }
-screenEl.addEventListener('pointerup', finishDrag);
-screenEl.addEventListener('pointercancel', () => { drag = null; });
+canvasEl.addEventListener('pointerup', finishDrag);
+canvasEl.addEventListener('pointercancel', () => {
+  drag = null;
+  dragDot.style.display = 'none';
+});
 
 let wheelLock = false;
-screenEl.addEventListener('wheel', (ev) => {
+canvasEl.addEventListener('wheel', (ev) => {
   ev.preventDefault();
   if (wheelLock) return;
   const pt = normCoords(ev);
   if (!pt) return;
   wheelLock = true;
-  const dy = ev.deltaY > 0 ? -0.25 : 0.25;
-  const y2 = Math.max(0.05, Math.min(0.95, pt.y + dy));
-  void sendInput({ action: 'gesture', points: [{ x: pt.x, y: pt.y }, { x: pt.x, y: Number(y2.toFixed(4)) }] })
-    .finally(() => setTimeout(() => { wheelLock = false; }, 160));
+  const dy = ev.deltaY > 0 ? -0.32 : 0.32;
+  const y2 = Math.max(0.06, Math.min(0.94, pt.y + dy));
+  const pts = interpolateSwipe({ x: pt.x, y: pt.y }, { x: pt.x, y: Number(y2.toFixed(4)) }, 10);
+  void sendInput({ action: 'gesture', points: pts })
+    .finally(() => setTimeout(() => { wheelLock = false; }, 180));
 }, { passive: false });
 
 for (const btn of document.querySelectorAll('[data-btn]')) {
@@ -422,6 +511,7 @@ btnPop.addEventListener('click', () => {
 
 window.orca.plugin.on('preview.changed', (s) => {
   lastSeq = 0;
+  frameTimes.length = 0;
   applyState(s);
   if (s && s.active) void pumpLoop();
 });

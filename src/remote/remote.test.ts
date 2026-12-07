@@ -154,13 +154,27 @@ test('BridgeServer enforces token on non-loopback and authenticates RPC end-to-e
       const missingRes = await fetch(`${server.address}/preview/does-not-exist`)
       assert.equal(missingRes.status, 404)
 
-      // Valid input action succeeds; invalid button returns 400.
+      // Valid input actions (tap & gesture) succeed; invalid button returns 400.
       const tapRes = await fetch(`${prep.previewUrl}/input`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ action: 'tap', x: 0.5, y: 0.5 })
       })
       assert.equal(tapRes.status, 200)
+
+      const gestureRes = await fetch(`${prep.previewUrl}/input`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          action: 'gesture',
+          points: [
+            { x: 0.5, y: 0.7 },
+            { x: 0.5, y: 0.5 },
+            { x: 0.5, y: 0.3 }
+          ]
+        })
+      })
+      assert.equal(gestureRes.status, 200)
 
       const badBtn = await fetch(`${prep.previewUrl}/input`, {
         method: 'POST',
@@ -169,7 +183,7 @@ test('BridgeServer enforces token on non-loopback and authenticates RPC end-to-e
       })
       assert.equal(badBtn.status, 400)
 
-      // PreviewStreamPump tracks target state and forwards input cleanly.
+      // PreviewStreamPump tracks target state, forwards input, and preserves in-flight chunk reads in its ring buffer.
       const pump = new PreviewStreamPump()
       const state = pump.setTarget({
         previewUrl: prep.previewUrl,
@@ -184,8 +198,34 @@ test('BridgeServer enforces token on non-loopback and authenticates RPC end-to-e
       assert.equal(state.deviceName, 'iPhone Duo')
       const pumpTap = await pump.sendInput({ action: 'tap', x: 0.4, y: 0.6 })
       assert.equal(pumpTap.ok, true)
+      const pumpGesture = await pump.sendInput({
+        action: 'gesture',
+        points: [
+          { x: 0.5, y: 0.7 },
+          { x: 0.5, y: 0.3 }
+        ]
+      })
+      assert.equal(pumpGesture.ok, true)
       const pumpBad = await pump.sendInput({ action: 'button', name: 'bad' })
       assert.equal(pumpBad.ok, false)
+
+      // Ring-buffer test: push two frames and ensure chunk 2 of frame 1 still reads cleanly after frame 2 arrives.
+      const frame1 = 'A'.repeat(150_000)
+      const frame2 = 'B'.repeat(150_000)
+      ;(pump as unknown as { pushFrame: (b64: string, mime: 'image/jpeg', mode: 'mjpeg') => void }).pushFrame(
+        frame1,
+        'image/jpeg',
+        'mjpeg'
+      )
+      ;(pump as unknown as { pushFrame: (b64: string, mime: 'image/jpeg', mode: 'mjpeg') => void }).pushFrame(
+        frame2,
+        'image/jpeg',
+        'mjpeg'
+      )
+      const chunk2 = await pump.nextFrame({ seq: 1, offset: 80_000, maxChunk: 80_000 })
+      assert.equal(chunk2.ok, true)
+      assert.equal(chunk2.seq, 1)
+      assert.equal(chunk2.chunk?.length, 70_000)
       pump.close()
     } finally {
       if (prevDisableCli === undefined) delete process.env.MOBILE_LAUNCHPAD_DISABLE_ORCA_CLI

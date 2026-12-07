@@ -30,7 +30,10 @@ declare module 'orca' {
     /** Current Device Preview panel state (active device, host, mode). */
     'preview.state': { output: PreviewPanelState }
     /** Fetches the latest live frame (chunked safely for IPC) for the Device Preview panel. */
-    'preview.frame': { input: { afterSeq?: number; seq?: number; offset?: number }; output: PreviewFrameResponse }
+    'preview.frame': {
+      input: { afterSeq?: number; seq?: number; offset?: number; maxChunk?: number }
+      output: PreviewFrameResponse
+    }
     /** Sends interactive touch/swipe/type/button/rotate/unblock input from the Device Preview panel. */
     'preview.input': {
       input: Record<string, unknown>

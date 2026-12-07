@@ -234,15 +234,27 @@ async function captureFramePng(session: PreviewSession): Promise<Buffer> {
       await exec('xcrun', ['simctl', 'io', session.udid, 'screenshot', '--type=png', tmpFile], { timeoutMs: 10_000 })
     } catch (e) {
       // Foldable simulators (iPhone Duo) have two displays and require `--display=<id>`.
+      // Try all reported displays and pick the largest PNG (inactive displays render solid black).
       const err = e as Error & { stderr?: string; stdout?: string }
       const msg = `${err.stderr ?? ''}\n${err.stdout ?? ''}\n${err.message ?? ''}`
-      const displayMatch = /--display=(\S+)/.exec(msg)
-      if (!displayMatch) throw e
-      await exec(
-        'xcrun',
-        ['simctl', 'io', session.udid, 'screenshot', `--display=${displayMatch[1]}`, '--type=png', tmpFile],
-        { timeoutMs: 10_000 }
-      )
+      const displays = [...new Set([...msg.matchAll(/--display=(\S+)/g)].map((m) => m[1]!).filter(Boolean))]
+      if (!displays.length) throw e
+      let best: Buffer | null = null
+      for (const id of displays) {
+        try {
+          await exec(
+            'xcrun',
+            ['simctl', 'io', session.udid, 'screenshot', `--display=${id}`, '--type=png', tmpFile],
+            { timeoutMs: 10_000 }
+          )
+          const data = await readFile(tmpFile)
+          if (!best || data.length > best.length) best = data
+        } catch {
+          // Try next display.
+        }
+      }
+      if (!best) throw e
+      return best
     }
     return await readFile(tmpFile)
   } finally {
@@ -315,7 +327,7 @@ async function dispatchPreviewInput(session: PreviewSession, body: Record<string
   }
   if (action === 'gesture') {
     const rawPts = Array.isArray(body.points) ? body.points : []
-    const pts = rawPts
+    const coords = rawPts
       .slice(0, 64)
       .map((p) => {
         const obj = p as Record<string, unknown>
@@ -325,7 +337,19 @@ async function dispatchPreviewInput(session: PreviewSession, body: Record<string
         }
       })
       .filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y))
-    if (pts.length < 2) throw Object.assign(new Error('Gesture requires at least 2 points'), { status: 400 })
+    // Drop consecutive identical endpoints while keeping at least start + end.
+    const deduped = coords.filter((p, i) => {
+      if (i === 0 || i === coords.length - 1) return true
+      const prev = coords[i - 1]!
+      return p.x !== prev.x || p.y !== prev.y
+    })
+    if (deduped.length < 2) throw Object.assign(new Error('Gesture requires at least 2 points'), { status: 400 })
+    // `orca emulator gesture` requires each touch point to carry `type: "begin" | "move" | "end"`.
+    const pts = deduped.map((p, i) => ({
+      type: i === 0 ? 'begin' : i === deduped.length - 1 ? 'end' : 'move',
+      x: p.x,
+      y: p.y
+    }))
     await runOrca(['emulator', 'gesture', JSON.stringify(pts), ...scope])
     return
   }
