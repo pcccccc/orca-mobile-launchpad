@@ -129,7 +129,7 @@
     display: flex; align-items: center; justify-content: space-between; gap: 12px;
   }
   .identity {
-    display: flex; align-items: center; gap: 11px; min-width: 0;
+    display: flex; align-items: center; gap: 11px; min-width: 0; flex: 1;
   }
   .icon-tile {
     width: 30px; height: 30px; border-radius: 8px; flex-shrink: 0;
@@ -155,17 +155,17 @@
   }
   html.light .app-icon::after { box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.10); }
   .title-line {
-    display: flex; align-items: center; gap: 6px; min-width: 0;
+    display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1;
   }
   .card-title {
-    margin: 0; font-size: 14.5px; font-weight: 600; line-height: 1.2;
+    margin: 0; font-size: 14.5px; font-weight: 600; line-height: 20px;
     letter-spacing: -0.015em; color: var(--ink);
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   .target-btn {
-    min-width: 0; max-width: 100%; padding: 3px 6px; margin-left: -6px;
+    min-width: 0; max-width: 100%; height: 24px; padding: 0 6px; margin-left: -6px;
     border-radius: 7px; gap: 4px;
-    font-size: 14.5px; font-weight: 600; line-height: 1.2;
+    font-size: 14.5px; font-weight: 600; line-height: 1;
     letter-spacing: -0.015em; color: var(--ink);
   }
   .target-btn:hover { background: var(--surface-hover); }
@@ -176,19 +176,75 @@
   .target-btn svg { width: 13px; height: 13px; color: var(--ink-3); flex-shrink: 0; transition: transform 160ms ease; }
   .target-btn.open svg { transform: rotate(180deg); }
   .platform-tag {
-    font-size: 11.5px; font-weight: 500; color: var(--ink-3); flex-shrink: 0;
+    display: inline-flex; align-items: center; height: 20px;
+    font-size: 11.5px; font-weight: 500; line-height: 1;
+    color: var(--ink-3); flex-shrink: 0;
+  }
+  .config-wrap {
+    position: relative; display: inline-flex; align-items: center; flex-shrink: 0;
   }
   .config-chip {
-    font-family: var(--mono); font-size: 10.5px; font-weight: 500;
+    display: inline-flex; align-items: center; justify-content: center; gap: 3px;
+    height: 20px; padding: 0 5px 0 7px; border-radius: 6px; flex-shrink: 0;
+    font-family: var(--sans); font-size: 11px; font-weight: 500; line-height: 1;
+    letter-spacing: -0.005em;
     color: var(--ink-2); background: var(--code-bg);
     box-shadow: inset 0 0 0 0.5px var(--line);
-    padding: 1.5px 6px; border-radius: 5px; flex-shrink: 0;
   }
+  .config-chip:hover:not(:disabled) {
+    background: var(--surface-hover); color: var(--ink);
+    box-shadow: inset 0 0 0 0.5px var(--line-strong);
+  }
+  .config-chip.open {
+    background: var(--surface-active); color: var(--ink);
+    box-shadow: inset 0 0 0 0.5px var(--line-strong);
+  }
+  .config-chip.is-release {
+    color: var(--warn); background: var(--warn-tint);
+    box-shadow: inset 0 0 0 0.5px var(--warn-line);
+  }
+  .config-chip.is-release:hover:not(:disabled),
+  .config-chip.is-release.open {
+    background: rgba(255, 159, 10, 0.14);
+  }
+  .config-chip svg {
+    width: 10px; height: 10px; color: currentColor; opacity: 0.65;
+    flex-shrink: 0; transition: transform 150ms ease, opacity 150ms ease;
+  }
+  .config-chip.open svg { transform: rotate(180deg); opacity: 0.95; }
+  .config-menu {
+    position: absolute; top: calc(100% + 6px); left: 0; z-index: 40;
+    min-width: 128px; padding: 4px; border-radius: 10px;
+    background: #242428;
+    box-shadow: inset 0 0 0 0.5px var(--line-strong), 0 10px 28px rgba(0, 0, 0, 0.48);
+    display: flex; flex-direction: column; gap: 1px;
+  }
+  html.light .config-menu {
+    background: var(--surface);
+    box-shadow: inset 0 0 0 0.5px var(--line-strong), 0 8px 24px rgba(0, 0, 0, 0.14);
+  }
+  .config-opt {
+    width: 100%; height: 28px; padding: 0 8px; border-radius: 6px;
+    justify-content: space-between; gap: 10px;
+    font-size: 12px; font-weight: 500; color: var(--ink-2);
+  }
+  .config-opt:hover:not(:disabled) { background: var(--surface-hover); color: var(--ink); }
+  .config-opt.selected { background: var(--surface-subtle); color: var(--ink); }
+  .config-opt-label {
+    display: inline-flex; align-items: center; gap: 6px; min-width: 0;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .config-opt-dot {
+    width: 5px; height: 5px; border-radius: 50%; flex-shrink: 0;
+    background: var(--ink-3);
+  }
+  .config-opt-dot.is-release { background: var(--warn); }
+  .config-opt svg { width: 12px; height: 12px; color: var(--accent); flex-shrink: 0; }
 
   /* Quiet 6px semantic status dot + soft halo + neutral text */
   .status {
     display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0;
-    font-size: 12px; font-weight: 500; color: var(--ink-2);
+    font-size: 12px; font-weight: 500; line-height: 20px; color: var(--ink-2);
     font-variant-numeric: tabular-nums;
   }
   .status-dot {
@@ -589,6 +645,7 @@ let previewNotice = null;
 let previewLink = null;
 let pickerOpen = readPref('pickerOpen', true);
 let targetPickerOpen = false;
+let configMenuOpen = false;
 let showAllSchemes = false;
 let showAllDevices = false;
 let destTab = readPref('destTab', 'simulators');
@@ -736,6 +793,16 @@ function schemeIcon(scheme, platform) {
   return ICO.iphone;
 }
 
+function availableConfigs(s) {
+  const android = platformOf(s) === 'android';
+  const base = configurations && configurations.length ? configurations : (android ? ['debug', 'release'] : ['Debug', 'Release']);
+  return Array.from(new Set([...base, s.config.configuration].filter(Boolean)));
+}
+
+function isReleaseConfig(name) {
+  return /release/i.test(name || '');
+}
+
 function defaultMobileScheme() {
   const mobile = appSchemes.filter((a) => !isMacScheme(a));
   return mobile[0] || appSchemes[0] || (schemes && schemes[0]);
@@ -785,6 +852,7 @@ function receiveState(next) {
     appSchemes = [];
     configurations = null;
     schemesError = null;
+    configMenuOpen = false;
     if (project) void loadSchemes(false);
   }
   render();
@@ -1101,6 +1169,9 @@ function renderLaunchCard(s) {
   const via = s.transport === 'bridge' ? 'Bridge' : s.transport === 'ssh' ? 'SSH' : '';
   const previewTarget = supportsPreview(dest) ? dest : (!dest ? (devices || []).find((d) => d.platform === platform && supportsPreview(d)) : null);
   const canPrev = Boolean(previewTarget);
+  const cfgs = availableConfigs(s);
+  const curCfg = s.config.configuration || (platform === 'android' ? 'debug' : 'Debug');
+  const isRel = isReleaseConfig(curCfg);
 
   return `
     <div class="card${isErr ? ' is-danger' : ''}">
@@ -1123,7 +1194,25 @@ function renderLaunchCard(s) {
               </button>
             ` : `<h1 class="card-title">${esc(title)}</h1>`}
             ${targetOsTag ? `<span class="platform-tag">${esc(targetOsTag)}</span>` : ''}
-            <span class="config-chip">${esc(s.config.configuration)}</span>
+            <div class="config-wrap">
+              <button type="button" class="config-chip${isRel ? ' is-release' : ''}${configMenuOpen ? ' open' : ''}" data-act="toggle-config-menu" aria-haspopup="listbox" aria-expanded="${configMenuOpen ? 'true' : 'false'}" title="Switch build configuration" ${busy ? 'disabled' : ''}>
+                <span>${esc(curCfg)}</span>
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m4.5 6.25 3.5 3.5 3.5-3.5"/></svg>
+              </button>
+              ${configMenuOpen ? `
+                <div class="config-menu" role="listbox" aria-label="Build configuration">
+                  ${cfgs.map((c) => {
+                    const sel = c === curCfg;
+                    return `
+                      <button type="button" class="config-opt${sel ? ' selected' : ''}" role="option" aria-selected="${sel ? 'true' : 'false'}" data-act="pick-config" data-config="${esc(c)}" ${busy ? 'disabled' : ''}>
+                        <span class="config-opt-label"><span class="config-opt-dot${isReleaseConfig(c) ? ' is-release' : ''}"></span><span>${esc(c)}</span></span>
+                        ${sel ? ICO.check : ''}
+                      </button>
+                    `;
+                  }).join('')}
+                </div>
+              ` : ''}
+            </div>
           </div>
         </div>
         <div class="status">
@@ -1303,7 +1392,7 @@ function renderBuildSettings(s) {
   const auto = appSchemes[0] || (schemes && schemes[0]);
   const summary = (s.config.scheme || (auto ? auto + ' (auto)' : 'Auto')) + ' · ' + s.config.configuration;
   const schemeList = [...(schemes || (s.config.scheme ? [s.config.scheme] : []))].sort((a, b) => Number(appSchemes.includes(b)) - Number(appSchemes.includes(a)));
-  const cfgs = Array.from(new Set([...(configurations || (android ? ['debug', 'release'] : ['Debug', 'Release'])), s.config.configuration]));
+  const cfgs = availableConfigs(s);
 
   return `
     <div class="disclosure${buildOpen ? ' open' : ''}">
@@ -1575,9 +1664,23 @@ root.addEventListener('click', (ev) => {
     return;
   }
 
-  if (act === 'toggle-target-picker') {
+  if (act === 'toggle-config-menu') {
+    ev.stopPropagation();
+    configMenuOpen = !configMenuOpen;
+    render();
+  } else if (act === 'pick-config') {
+    ev.stopPropagation();
+    const cfg = btn.getAttribute('data-config');
+    configMenuOpen = false;
+    if (cfg && cfg !== state.config.configuration) {
+      void updateConfig('configuration', { configuration: cfg });
+    } else {
+      render();
+    }
+  } else if (act === 'toggle-target-picker') {
     targetPickerOpen = !targetPickerOpen;
     if (targetPickerOpen) {
+      configMenuOpen = false;
       pickerOpen = false;
       writePref('pickerOpen', false);
       if (schemes === null) void loadSchemes(false);
@@ -1601,7 +1704,10 @@ root.addEventListener('click', (ev) => {
     if (sc) void updateConfig('scheme', { scheme: sc });
   } else if (act === 'toggle-picker') {
     pickerOpen = !pickerOpen;
-    if (pickerOpen) targetPickerOpen = false;
+    if (pickerOpen) {
+      targetPickerOpen = false;
+      configMenuOpen = false;
+    }
     writePref('pickerOpen', pickerOpen);
     if (pickerOpen) void loadDevices();
     render();
@@ -1685,6 +1791,20 @@ root.addEventListener('click', (ev) => {
       receiveState(await window.orca.plugin.request('remote.configure', payload, { timeoutMs: 25000 }));
       await loadDevices();
     });
+  }
+});
+
+document.addEventListener('click', (ev) => {
+  if (!configMenuOpen) return;
+  if (ev.target && ev.target.closest && ev.target.closest('.config-wrap')) return;
+  configMenuOpen = false;
+  render();
+});
+
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape' && configMenuOpen) {
+    configMenuOpen = false;
+    render();
   }
 });
 
