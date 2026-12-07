@@ -240,6 +240,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   const remoteManager = new RemoteManager(readRemoteSettings)
   let lastRemotePreview: { workspace: WorkspaceInfo; dest: Destination } | null = null
+  let warmedPreviewRunId = ''
   let renewingPreview: Promise<void> | null = null
   const previewPump = new PreviewStreamPump({
     onChunk: (panelId, chunk) => {
@@ -862,8 +863,38 @@ export default function activate(orca: OrcaWorkerApi): void {
       void notify(`${run.scheme}: ${detail ?? 'failed'}`, workspace.name)
     } else if (phase === 'crashed') {
       void notify(`${run.scheme} crashed: ${extra.crashTitle ?? 'see the crash report'}`, workspace.name)
-    } else if (phase === 'running') {
-      void notify(`${run.scheme} is running on ${run.destinationName}`, workspace.name)
+    } else if (phase === 'launching' || phase === 'running') {
+      if (phase === 'running') {
+        void notify(`${run.scheme} is running on ${run.destinationName}`, workspace.name)
+      }
+      if (
+        workspace.environment &&
+        run.destinationUdid &&
+        run.destinationKind &&
+        run.platform
+      ) {
+        const dest: Destination = {
+          platform: run.platform,
+          kind: run.destinationKind,
+          udid: run.destinationUdid,
+          name: run.destinationName ?? run.destinationUdid,
+          ...(run.destinationOsFamily ? { osFamily: run.destinationOsFamily } : {})
+        }
+        if (supportsEmulatorPreview(dest)) {
+          const runTag = `${key}:${run.pid ?? 0}`
+          if (phase === 'launching') {
+            warmedPreviewRunId = runTag
+            void openRemotePreview(workspace, dest, undefined, false).catch(() => undefined)
+          } else if (warmedPreviewRunId === runTag && previewPump.state().active) {
+            void openPluginPanel('preview').catch(() => undefined)
+          } else {
+            warmedPreviewRunId = runTag
+            void openRemotePreview(workspace, dest, undefined, true).then((res) => {
+              if (!res.attached && res.message) orca.log(`remote preview attach: ${res.message}`)
+            })
+          }
+        }
+      }
     }
     await publish()
   }
@@ -1187,11 +1218,8 @@ export default function activate(orca: OrcaWorkerApi): void {
         transport: backend.kind
       })
       startRemotePolling(workspace, started.statusFile, backend)
-      if (supportsEmulatorPreview(dest)) {
-        void openRemotePreview(workspace, dest, backend).then((res) => {
-          if (!res.attached && res.message) orca.log(`remote preview attach: ${res.message}`)
-        })
-      }
+      // Stay on Mobile Launchpad during preparing/building/installing so live build logs and any
+      // failure + Fix with AI stay visible; preview warms at `launching` and opens on `running`.
       return runs.get(key)!
     }
 

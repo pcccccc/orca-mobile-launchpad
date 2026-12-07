@@ -518,11 +518,20 @@ test('remote paired workspace resolves via environment fixture and runs over Bri
     const { devices } = await worker.request('devices.list')
     assert.ok(devices.some((d) => d.udid === 'SIM'))
 
-    // Preview succeeds for simulator and explains limitation for physical iPhone.
+    // Starting a remote run stays on Launchpad during preparing/building and opens preview only on running.
     await worker.request('config.update', {
       scheme: 'App',
       destination: { platform: 'ios', kind: 'simulator', udid: 'SIM', name: 'iPhone 18 Pro' }
     })
+    const startedRemote = await worker.request('run')
+    assert.equal(startedRemote.run.phase, 'preparing')
+    assert.equal((await worker.request('preview.state')).active, false)
+    await writeFile(startedRemote.run.statusPath!, 'running\n')
+    await new Promise((r) => setTimeout(r, 1200))
+    assert.equal((await worker.request('preview.state')).active, true)
+    await worker.request('stop', {})
+
+    // Preview succeeds for simulator and explains limitation for physical iPhone.
     const simPreview = await worker.request('preview.open', {})
     assert.equal(simPreview.attached, true)
     assert.match(simPreview.previewUrl ?? '', /\/preview\/[A-Za-z0-9_-]+$/)

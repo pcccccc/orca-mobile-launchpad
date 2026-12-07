@@ -208,7 +208,11 @@ PKG=""
 attach_pane() {
   if [ "$OPEN_PANE" = "1" ] && [ -n "$ORCA_BIN" ]; then
     if [ -n "$WORKTREE_ID" ]; then
-      "$ORCA_BIN" emulator attach "$1" --worktree "id:$WORKTREE_ID" --focus > /dev/null 2>&1 || true
+      if [ "$2" = "focus" ]; then
+        "$ORCA_BIN" emulator attach "$1" --worktree "id:$WORKTREE_ID" --focus > /dev/null 2>&1 || true
+      else
+        "$ORCA_BIN" emulator attach "$1" --worktree "id:$WORKTREE_ID" > /dev/null 2>&1 || true
+      fi
     else
       "$ORCA_BIN" emulator attach "$1" > /dev/null 2>&1 || true
     fi
@@ -252,7 +256,6 @@ if [ "$KIND" = "simulator" ]; then
     sleep 1
   done
   [ "$("$ADB" -s "$SERIAL" shell getprop sys.boot_completed 2> /dev/null | tr -d '\r')" = "1" ] || fail "$TARGET did not finish booting"
-  attach_pane "$SERIAL"
 else
   SERIAL="$TARGET"
   STATE="$("$ADB" -s "$SERIAL" get-state 2>&1 | tr -d '\r')"
@@ -261,7 +264,6 @@ else
     *unauthorized*) fail "Allow USB debugging on the phone (it shows a prompt), then run again" ;;
     *) fail "The phone is not connected ($STATE)" ;;
   esac
-  attach_pane "$SERIAL"
 fi
 export ANDROID_SERIAL="$SERIAL"
 
@@ -294,6 +296,7 @@ PKG="$("$AAPT" dump packagename "$APK" 2> /dev/null | tr -d '\r')"
 [ -n "$PKG" ] || fail "Could not read the package name from $APK"
 
 status launching
+attach_pane "$SERIAL" focus
 step "Launching $PKG (Stop in Mobile Launchpad ends the app)"
 "$ADB" -s "$SERIAL" shell am force-stop "$PKG" > /dev/null 2>&1
 "$ADB" -s "$SERIAL" logcat -b crash -c > /dev/null 2>&1

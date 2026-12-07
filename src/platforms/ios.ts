@@ -224,22 +224,6 @@ if [ "$KIND" = simulator ]; then
   status preparing
   step "Booting simulator"
   xcrun simctl bootstatus "$UDID" -b > /dev/null || fail "Could not boot the simulator"
-  if [ "$OPEN_SIM" = 1 ]; then
-    # Orca's emulator pane when available; else Simulator.app if installed.
-    ATTACHED=0
-    if [ -n "$ORCA_BIN" ]; then
-      if [ -n "$WORKTREE_ID" ]; then
-        "$ORCA_BIN" emulator attach "$UDID" --worktree "id:$WORKTREE_ID" --focus --json > /dev/null 2>&1 && ATTACHED=1
-      else
-        "$ORCA_BIN" emulator attach "$UDID" --json > /dev/null 2>&1 && ATTACHED=1
-      fi
-    fi
-    if [ "$ATTACHED" = 1 ]; then
-      printf "  Simulator shown in Orca's emulator pane\n"
-    else
-      open -g -b com.apple.iphonesimulator --args -CurrentDeviceUDID "$UDID" 2> /dev/null || true
-    fi
-  fi
 fi
 
 status building
@@ -281,6 +265,22 @@ MARK="$LOG.launched"
 if [ "$KIND" = simulator ]; then
   xcrun simctl install "$UDID" "$APP" || fail "Could not install on the simulator"
   status launching
+  if [ "$OPEN_SIM" = 1 ]; then
+    # Focus Orca's emulator pane only after build & install succeed so build logs / errors stay visible.
+    ATTACHED=0
+    if [ -n "$ORCA_BIN" ]; then
+      if [ -n "$WORKTREE_ID" ]; then
+        "$ORCA_BIN" emulator attach "$UDID" --worktree "id:$WORKTREE_ID" --focus --json > /dev/null 2>&1 && ATTACHED=1
+      else
+        "$ORCA_BIN" emulator attach "$UDID" --json > /dev/null 2>&1 && ATTACHED=1
+      fi
+    fi
+    if [ "$ATTACHED" = 1 ]; then
+      printf "  Simulator shown in Orca's emulator pane\n"
+    else
+      open -g -b com.apple.iphonesimulator --args -CurrentDeviceUDID "$UDID" 2> /dev/null || true
+    fi
+  fi
   step "Launching (Stop in Mobile Launchpad ends the app)"
   touch "$MARK"
   status running
