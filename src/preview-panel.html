@@ -1391,23 +1391,23 @@ document.getElementById('btn-unblock').addEventListener('click', () => {
   void sendInput({ action: 'unblock' });
 });
 
-function syncTheme(t) {
-  document.documentElement.classList.toggle('light', t === 'light');
-}
-syncTheme(window.orca.theme.current);
-window.orca.theme.onDidChange(syncTheme);
+window.orca.plugin.on('preview.chunk', handlePushedChunk);
 
-window.orca.plugin.onMessage('preview.changed', (s) => {
+window.orca.plugin.on('preview.changed', (s) => {
   chunkBuffer = null;
   frameTimes.length = 0;
   applyState(s);
-  void syncSubscription(true);
-});
-window.orca.plugin.onMessage('preview.chunk', (pkt) => {
-  handlePushedChunk(pkt);
+  void syncSubscription(Boolean(s && s.active));
 });
 
-void refreshState(false);
+window.orca.on('theme', ({ colorScheme }) => {
+  document.documentElement.classList.toggle('light', colorScheme === 'light');
+  document.documentElement.classList.toggle('dark', colorScheme !== 'light');
+});
+
+void refreshState(false).then(() => {
+  if (!current || !current.active) void refreshState(true);
+});
 </script>
 </body>
 </html>

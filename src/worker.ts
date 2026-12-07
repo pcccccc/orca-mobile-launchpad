@@ -1183,8 +1183,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     })
   }
 
+  let restoreRunsReady: Promise<void> = Promise.resolve()
   let autoAttachInFlight: Promise<void> | null = null
   async function autoAttachRunningPreview(): Promise<void> {
+    await restoreRunsReady.catch(() => undefined)
     if (previewPump.state().active) return
     if (autoAttachInFlight) return autoAttachInFlight
     autoAttachInFlight = (async () => {
@@ -1227,6 +1229,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
 
   async function openPreview(udid?: string, runKey?: string): Promise<{ attached: boolean; previewUrl?: string; message?: string }> {
+    await restoreRunsReady.catch(() => undefined)
     let workspace: WorkspaceInfo | undefined = runKey ? runWorkspaces.get(runKey) : undefined
     let key = workspace ? keyOf(workspace) : undefined
     let run = key ? runs.get(key) : undefined
@@ -1724,8 +1727,10 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
 
   void syncBridgeServer()
-  void restoreRuns()
-    .then(() => publish())
+  restoreRunsReady = restoreRuns()
+    .then(() => {
+      void publish()
+    })
     .catch((e) => orca.log(`restore runs: ${(e as Error).message}`))
   void startInbox().catch((e) => orca.log(`launchpad inbox: ${(e as Error).message}`))
 }
