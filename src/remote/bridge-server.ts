@@ -3,7 +3,7 @@
 // and view + control live remote simulators/emulators in an interactive preview stream.
 import { spawn } from 'node:child_process'
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
-import { readFile, realpath, writeFile } from 'node:fs/promises'
+import { readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import {
   createServer,
   request as httpRequest,
@@ -228,20 +228,25 @@ async function captureFramePng(session: PreviewSession): Promise<Buffer> {
     const serial = await resolveAndroidSerial(session.udid)
     return execBinary(adb, ['-s', serial, 'exec-out', 'screencap', '-p'], 10_000)
   }
+  const tmpFile = join(await workDir(), `frame-${randomBytes(6).toString('hex')}.png`)
   try {
-    return await execBinary('xcrun', ['simctl', 'io', session.udid, 'screenshot', '--type=png', '-'], 10_000)
-  } catch (e) {
-    // Foldable simulators (iPhone Duo) have two displays and require `--display=<id>`.
-    const msg = (e as Error).message ?? ''
-    const displayMatch = /--display=(\S+)/.exec(msg)
-    if (displayMatch) {
-      return execBinary(
+    try {
+      await exec('xcrun', ['simctl', 'io', session.udid, 'screenshot', '--type=png', tmpFile], { timeoutMs: 10_000 })
+    } catch (e) {
+      // Foldable simulators (iPhone Duo) have two displays and require `--display=<id>`.
+      const err = e as Error & { stderr?: string; stdout?: string }
+      const msg = `${err.stderr ?? ''}\n${err.stdout ?? ''}\n${err.message ?? ''}`
+      const displayMatch = /--display=(\S+)/.exec(msg)
+      if (!displayMatch) throw e
+      await exec(
         'xcrun',
-        ['simctl', 'io', session.udid, 'screenshot', `--display=${displayMatch[1]}`, '--type=png', '-'],
-        10_000
+        ['simctl', 'io', session.udid, 'screenshot', `--display=${displayMatch[1]}`, '--type=png', tmpFile],
+        { timeoutMs: 10_000 }
       )
     }
-    throw e
+    return await readFile(tmpFile)
+  } finally {
+    await rm(tmpFile, { force: true }).catch(() => undefined)
   }
 }
 
