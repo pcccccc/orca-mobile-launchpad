@@ -228,7 +228,21 @@ async function captureFramePng(session: PreviewSession): Promise<Buffer> {
     const serial = await resolveAndroidSerial(session.udid)
     return execBinary(adb, ['-s', serial, 'exec-out', 'screencap', '-p'], 10_000)
   }
-  return execBinary('xcrun', ['simctl', 'io', session.udid, 'screenshot', '--type=png', '-'], 10_000)
+  try {
+    return await execBinary('xcrun', ['simctl', 'io', session.udid, 'screenshot', '--type=png', '-'], 10_000)
+  } catch (e) {
+    // Foldable simulators (iPhone Duo) have two displays and require `--display=<id>`.
+    const msg = (e as Error).message ?? ''
+    const displayMatch = /--display=(\S+)/.exec(msg)
+    if (displayMatch) {
+      return execBinary(
+        'xcrun',
+        ['simctl', 'io', session.udid, 'screenshot', `--display=${displayMatch[1]}`, '--type=png', '-'],
+        10_000
+      )
+    }
+    throw e
+  }
 }
 
 const ALLOWED_BUTTONS = new Set(['home', 'side_button', 'app_switcher', 'swipe_home', 'lock', 'back', 'recents', 'power', 'volume_up', 'volume_down'])
