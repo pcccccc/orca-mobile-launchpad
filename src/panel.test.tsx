@@ -268,7 +268,7 @@ test('remote Mac shows host badge, tvOS description, and live Preview button', a
     })
   })
   const drawn = JSON.stringify(view.tree())
-  assert.ok(drawn.includes('☁ 10.55.0.2 · Bridge'))
+  assert.ok(drawn.includes('10.55.0.2 · Bridge'))
   assert.ok(drawn.includes('tvOS 27.2'))
   assert.ok(view.find({ type: 'Button', text: 'Preview' }))
   await view.press({ type: 'Button', text: 'Preview' })

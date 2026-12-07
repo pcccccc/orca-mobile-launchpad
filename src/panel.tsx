@@ -21,6 +21,7 @@ import {
   RelativeTime,
   Row,
   Select,
+  Separator,
   set,
   Skeleton,
   Spinner,
@@ -234,7 +235,7 @@ function remoteBadgeText(s: LaunchpadState): string | null {
   const env = s.workspace?.environment
   if (!env) return null
   const via = s.transport === 'bridge' ? 'Bridge' : s.transport === 'ssh' ? 'SSH' : undefined
-  return via ? `☁ ${env.name} · ${via}` : `☁ ${env.name}`
+  return via ? `${env.name} · ${via}` : env.name
 }
 
 async function openPreviewFor(udid?: string): Promise<void> {
@@ -260,7 +261,7 @@ function LaunchCard({ s }: { s: LaunchpadState }) {
   const platform = platformOf(s)
   const platforms = Array.from(new Set(s.projects.map((p) => p.platform)))
   // The branch says which worktree this is; fall back to the worktree's name without one.
-  const branch = s.workspace?.branch ? `⎇ ${s.workspace.branch}` : s.workspace?.name ?? ''
+  const branch = s.workspace?.branch || s.workspace?.name || ''
   const remoteBadge = remoteBadgeText(s)
   // "Alex’s iPhone 18 Pro" → "iPhone 18 Pro": the chip is narrow.
   const shortName = destination?.name.replace(/^.*?[’']s\s+/, '')
@@ -290,17 +291,17 @@ function LaunchCard({ s }: { s: LaunchpadState }) {
   const notice = read(previewNotice)
   const lastPreviewUrl = read(previewLink)
   return (
-    <Box border={live || run.phase === 'failed' || run.phase === 'crashed' ? phase.tone : true} radius="lg" padding="md" background="card" gap="sm">
+    <Box border={run.phase === 'failed' || run.phase === 'crashed' ? 'danger' : true} radius="lg" padding="md" background="card" gap="sm">
       {platforms.length > 1 ? (
         <Row gap="xs">
           {platforms.map((p) => (
             <Button
               size="sm"
-              variant={p === platform ? 'solid' : 'ghost'}
+              variant={p === platform ? 'solid' : 'outline'}
               disabled={read(busy) !== null || p === platform}
               onPress={() => updateConfig('platform', { project: s.projects.find((x) => x.platform === p)!.path })}
             >
-              {p === 'ios' ? '🍏 iOS' : '🤖 Android'}
+              {p === 'ios' ? 'iOS' : 'Android'}
             </Button>
           ))}
         </Row>
@@ -310,7 +311,10 @@ function LaunchCard({ s }: { s: LaunchpadState }) {
           <Heading level={1}>{title}</Heading>
           <Badge tone="neutral">{s.config.configuration}</Badge>
         </Row>
-        <Badge tone={phase.tone}>{phase.label}</Badge>
+        <Row gap="xs" align="center">
+          {remoteBadge ? <Badge tone="accent">{remoteBadge}</Badge> : null}
+          <Badge tone={phase.tone}>{phase.label}</Badge>
+        </Row>
       </Row>
 
       <Box direction="row" gap="xs" align="center">
@@ -373,12 +377,12 @@ function LaunchCard({ s }: { s: LaunchpadState }) {
           <Progress label={phase.label} labelHidden value={progress} />
         </Stack>
       ) : celebrating ? (
-        <Text size="sm" weight="semibold" tone="success">
-          {`${frame % 4 < 2 ? '🚀' : '✨'} Launched on ${run.destinationName}!`}
+        <Text size="sm" weight="medium" tone="success">
+          {`Launched on ${run.destinationName}`}
         </Text>
       ) : run.phase === 'running' && run.startedAt ? (
-        <Text size="sm" tone="success">
-          {'Running for '}
+        <Text size="xs" muted>
+          {'Running · '}
           <RelativeTime at={run.startedAt} format="short" />
         </Text>
       ) : null}
@@ -389,13 +393,11 @@ function LaunchCard({ s }: { s: LaunchpadState }) {
         </Text>
       ) : null}
 
+      <Separator />
       <Row justify="between" align="center" gap="xs" wrap>
-        <Row gap="xs" align="center">
-          <Text muted size="xs" truncate>
-            {branch}
-          </Text>
-          {remoteBadge ? <Badge tone="accent">{remoteBadge}</Badge> : null}
-        </Row>
+        <Text muted size="xs" truncate>
+          {branch}
+        </Text>
         <Row gap="xs" align="center">
           {lastPreviewUrl ? (
             <Link href={lastPreviewUrl}>Browser</Link>
@@ -537,8 +539,15 @@ function OtherRunCard({ other, canNavigate }: { other: OtherRun; canNavigate: bo
   const remoteKey = workspace.environment ? { key: workspaceKey(workspace) } : {}
   const show = (terminal: boolean) =>
     guarded('show', () => plugin.request('worktree.show', { path: workspace.path, ...remoteKey, terminal }))
+  const metaParts = [workspace.branch || workspace.name, run.destinationName].filter(Boolean)
   return (
-    <Box border={phase.tone === 'neutral' ? true : phase.tone} radius="md" padding="sm" gap="xs">
+    <Box
+      border={run.phase === 'failed' || run.phase === 'crashed' ? 'danger' : true}
+      background="card"
+      radius="lg"
+      padding="md"
+      gap="sm"
+    >
       <Row justify="between" align="center" gap="xs">
         <Row gap="xs" align="center">
           <Text weight="semibold" truncate>
@@ -550,13 +559,13 @@ function OtherRunCard({ other, canNavigate }: { other: OtherRun; canNavigate: bo
             </Text>
           ) : null}
           {workspace.environment ? (
-            <Badge tone="neutral">{`☁ ${workspace.environment.name}`}</Badge>
+            <Badge tone="neutral">{workspace.environment.name}</Badge>
           ) : null}
         </Row>
         <Badge tone={phase.tone}>{phase.label}</Badge>
       </Row>
       <Text muted size="xs" truncate>
-        {`⎇ ${workspace.branch || workspace.name} → ${run.destinationName ?? ''}`}
+        {metaParts.join(' · ')}
       </Text>
       {active ? (
         <Stack gap="xs">
@@ -571,21 +580,24 @@ function OtherRunCard({ other, canNavigate }: { other: OtherRun; canNavigate: bo
           {run.phase === 'crashed' ? run.crashTitle ?? 'Crashed' : run.errors?.[0] ?? run.message ?? 'Build failed'}
         </Text>
       ) : null}
-      <Row gap="xs" wrap>
-        {canNavigate ? (
-          <Button size="sm" variant="ghost" icon="branch" onPress={() => show(false)}>
-            Go to worktree
-          </Button>
-        ) : null}
-        {canNavigate && run.terminalId ? (
-          <Button size="sm" variant="ghost" icon="terminal" onPress={() => show(true)}>
-            Terminal
-          </Button>
-        ) : null}
+      <Separator />
+      <Row justify="between" align="center" gap="xs" wrap>
+        <Row gap="xs" align="center">
+          {canNavigate ? (
+            <Button size="sm" variant="outline" icon="branch" onPress={() => show(false)}>
+              Go to worktree
+            </Button>
+          ) : null}
+          {canNavigate && run.terminalId ? (
+            <Button size="sm" variant="outline" icon="terminal" onPress={() => show(true)}>
+              Terminal
+            </Button>
+          ) : null}
+        </Row>
         {live ? (
           <Button
             size="sm"
-            variant="ghost"
+            variant="outline"
             tone="danger"
             icon="stop"
             onPress={() =>
@@ -644,7 +656,7 @@ function BuildFailure({ run }: { run: LaunchpadState['run'] }) {
 
 function CrashReport({ run }: { run: LaunchpadState['run'] }) {
   return (
-    <Callout tone="danger" title={`💥 ${run.scheme ?? 'The app'} crashed`} icon="bug">
+    <Callout tone="danger" title={`${run.scheme ?? 'The app'} crashed`} icon="bug">
       <Stack gap="sm">
         <Text size="sm" weight="medium">{run.crashTitle ?? 'See the crash report.'}</Text>
         {run.crashSummary ? (
@@ -802,7 +814,7 @@ function Destinations({ s }: { s: LaunchpadState }) {
         </Text>
       ) : null}
       <Tabs label="Destination" value={read(destinationTab)} onChange={(v) => set(destinationTab, v)}>
-        <Tab value="simulators" label={`💻 ${android ? 'Emulators' : 'Simulators'} · ${sims.length}`}>
+        <Tab value="simulators" icon="blocks" label={`${android ? 'Emulators' : 'Simulators'} · ${sims.length}`}>
           <Stack gap="sm">
             {booted.length > 0 ? <DeviceList label={android ? 'Running' : 'Booted'} items={booted} selected={selected} /> : null}
             {android && sims.length === 0 ? (
@@ -842,7 +854,7 @@ function Destinations({ s }: { s: LaunchpadState }) {
             ) : null}
           </Stack>
         </Tab>
-        <Tab value="devices" label={`📱 Devices · ${connected}/${physical.length}`}>
+        <Tab value="devices" icon="globe" label={`Devices · ${connected}/${physical.length}`}>
           {physical.length > 0 ? (
             <DeviceList label="Devices" items={physical} selected={selected} />
           ) : (
@@ -944,8 +956,9 @@ export default function Panel() {
         <EmptyState
           icon="rocket"
           title="No mobile app here"
-          description={`${s.workspace.name} has no Xcode project or Gradle build at its root or in ios/, android/, app/ or mobile/.`}
+          description={`No Xcode project or Gradle build found in ${s.workspace.name}.`}
         />
+        {s.otherRuns.length > 0 ? <Separator /> : null}
         <OtherRuns s={s} />
       </Stack>
     )

@@ -45,86 +45,102 @@ export function renderPreviewHtml(opts: PreviewPageOptions): string {
 <style>
   :root {
     color-scheme: dark;
-    --dh-stage: #121316;
-    --dh-stage-glow: rgba(255, 255, 255, 0.05);
-    --dh-chrome: rgba(24, 26, 31, 0.8);
-    --dh-glass: rgba(34, 37, 44, 0.78);
-    --dh-glass-hover: rgba(255, 255, 255, 0.11);
-    --dh-glass-active: rgba(10, 132, 255, 0.22);
-    --dh-rim: rgba(255, 255, 255, 0.11);
-    --dh-rim-strong: rgba(255, 255, 255, 0.18);
-    --dh-divider: rgba(255, 255, 255, 0.12);
+    --dh-stage: #111216;
+    --dh-stage-glow: rgba(255, 255, 255, 0.038);
+    --dh-chrome: rgba(22, 24, 29, 0.86);
+    --dh-glass: rgba(32, 35, 42, 0.78);
+    --dh-glass-hover: rgba(255, 255, 255, 0.09);
+    --dh-glass-active: rgba(10, 132, 255, 0.20);
+    --dh-rim: rgba(255, 255, 255, 0.09);
+    --dh-rim-strong: rgba(255, 255, 255, 0.16);
+    --dh-divider: rgba(255, 255, 255, 0.10);
     --dh-text: #f2f4f8;
     --dh-muted: #8e96a6;
     --dh-accent: #0a84ff;
     --dh-ok: #30d158;
     --dh-warn: #ff9f0a;
     --dh-err: #ff453a;
-    --dh-shadow: 0 24px 60px rgba(0, 0, 0, 0.6), 0 4px 16px rgba(0, 0, 0, 0.35);
+    --dh-bezel-bg: linear-gradient(160deg, #282b33 0%, #17191f 52%, #111317 100%);
+    --dh-screen-outline: rgba(255, 255, 255, 0.10);
+    --dh-shadow: 0 28px 68px rgba(0, 0, 0, 0.62), 0 6px 18px rgba(0, 0, 0, 0.34);
   }
   * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
   html, body {
     margin: 0; padding: 0; height: 100%; width: 100%;
-    background: radial-gradient(circle at 50% 42%, var(--dh-stage-glow) 0%, transparent 66%), var(--dh-stage);
+    background: radial-gradient(circle at 50% 44%, var(--dh-stage-glow) 0%, transparent 64%), var(--dh-stage);
     color: var(--dh-text);
-    font: 13px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+    font: 12px/1.35 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
     -webkit-font-smoothing: antialiased;
     overflow: hidden;
   }
   body { display: flex; flex-direction: column; }
 
   header {
-    display: flex; align-items: center; justify-content: space-between; gap: 12px;
-    padding: 9px 14px;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    height: 40px; padding: 0 14px;
     background: var(--dh-chrome);
     backdrop-filter: blur(20px) saturate(180%); -webkit-backdrop-filter: blur(20px) saturate(180%);
-    border-bottom: 1px solid var(--dh-rim); flex-shrink: 0;
+    border-bottom: 1px solid var(--dh-rim); flex-shrink: 0; z-index: 10;
   }
-  .meta { display: flex; align-items: center; gap: 9px; min-width: 0; }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dh-ok); box-shadow: 0 0 8px rgba(48,209,88,0.55); flex-shrink: 0; }
+  .meta { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--dh-ok); box-shadow: 0 0 8px rgba(48,209,88,0.50); flex-shrink: 0; }
   .dot.poll { background: var(--dh-warn); box-shadow: none; }
   .dot.err { background: var(--dh-err); box-shadow: none; }
-  .title { font-weight: 600; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .sub { color: var(--dh-muted); font-size: 11.5px; white-space: nowrap; }
-  .actions { display: flex; align-items: center; gap: 4px; }
+  .title { font-size: 12.5px; font-weight: 600; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .host-pill {
+    font-size: 10.5px; font-weight: 500; color: var(--dh-muted);
+    padding: 2px 7px; border-radius: 999px; background: rgba(128, 136, 152, 0.12);
+    font-variant-numeric: tabular-nums; white-space: nowrap;
+  }
+  .actions { display: flex; align-items: center; gap: 3px; }
+  .bar-sep { width: 1px; height: 15px; background: var(--dh-divider); margin: 0 4px; flex-shrink: 0; }
 
   button {
     appearance: none; border: 1px solid transparent; background: transparent; color: var(--dh-text);
     font: inherit; cursor: pointer;
     display: inline-flex; align-items: center; justify-content: center; gap: 5px;
-    transition: background 120ms ease, color 120ms ease, border-color 120ms ease, transform 90ms ease-out;
+    white-space: nowrap;
+    transition-property: background-color, color, border-color, transform, opacity;
+    transition-duration: 110ms; transition-timing-function: ease-out;
   }
-  button:active { transform: scale(0.95); }
+  button:active { transform: scale(0.96); }
+  button:focus-visible { outline: 2px solid var(--dh-accent); outline-offset: 1px; }
   button svg { width: 15px; height: 15px; flex-shrink: 0; }
-  .icon-btn { width: 30px; height: 30px; border-radius: 7px; color: var(--dh-muted); }
+  .icon-btn { width: 28px; height: 28px; padding: 0; border-radius: 7px; color: var(--dh-muted); }
   .icon-btn:hover { background: var(--dh-glass-hover); color: var(--dh-text); }
-  .icon-btn.active { background: var(--dh-glass-active); color: var(--dh-accent); border-color: rgba(10,132,255,0.35); }
-  .warn-btn { border-color: var(--dh-warn); color: var(--dh-warn); border-radius: 7px; padding: 4px 10px; font-size: 12px; }
+  .icon-btn.active { background: var(--dh-glass-active); color: var(--dh-accent); border-color: rgba(10,132,255,0.32); }
+  .warn-btn { border-color: var(--dh-warn); color: var(--dh-warn); border-radius: 7px; padding: 3px 9px; font-size: 11px; }
 
   .stage {
     flex: 1; min-height: 0; display: flex; flex-direction: column;
     align-items: center; justify-content: center;
-    padding: 14px; position: relative; overflow: hidden; gap: 12px;
+    padding: 16px; position: relative; overflow: hidden;
   }
   .bezel-wrap {
     flex: 1; min-height: 0; width: 100%;
-    display: flex; align-items: center; justify-content: center; position: relative;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 14px; position: relative;
   }
   .frame {
     position: relative; display: flex; align-items: center; justify-content: center;
-    padding: 3px; border-radius: ${isTv ? '12px' : '24px'};
-    background: ${isTv ? 'linear-gradient(180deg, #272a32 0%, #14161b 100%)' : 'linear-gradient(145deg, rgba(255,255,255,0.16), rgba(255,255,255,0.04) 45%, rgba(0,0,0,0.4))'};
-    ${isTv ? 'padding-bottom: 10px;' : ''}
-    box-shadow: var(--dh-shadow);
+    padding: ${isTv ? '6px 6px 13px' : '9px'};
+    border-radius: ${isTv ? '14px' : '27px'};
+    background: ${isTv ? 'linear-gradient(180deg, #262932 0%, #13151a 100%)' : 'var(--dh-bezel-bg)'};
+    box-shadow: 0 0 0 1px rgba(255,255,255,0.11), inset 0 1px 0 rgba(255,255,255,0.10), var(--dh-shadow);
+    flex-shrink: 0;
+  }
+  ${
+    isTv
+      ? `.frame::after { content: ""; position: absolute; bottom: 5px; left: 50%; transform: translateX(-50%); width: 18px; height: 2px; border-radius: 99px; background: rgba(255,255,255,0.28); }`
+      : ''
   }
   .screen-clip {
-    position: relative; border-radius: ${isTv ? '8px' : '21px'}; overflow: hidden; background: #000;
+    position: relative; border-radius: ${isTv ? '8px' : '18px'}; overflow: hidden; background: #000;
     display: flex; align-items: center; justify-content: center;
+    box-shadow: 0 0 0 1px var(--dh-screen-outline);
   }
   #screen {
-    display: block; max-height: calc(100vh - 185px); max-width: calc(100vw - 44px);
-    width: auto; height: auto;
-    cursor: ${isTv ? 'default' : 'pointer'}; touch-action: none; -webkit-user-drag: none;
+    display: block; cursor: ${isTv ? 'default' : 'pointer'}; touch-action: none; -webkit-user-drag: none;
   }
   #fold-crease {
     position: absolute; pointer-events: none; opacity: 0; transition: opacity 220ms ease;
@@ -137,63 +153,64 @@ export function renderPreviewHtml(opts: PreviewPageOptions): string {
   }
   #fold-crease.show { opacity: 1; }
   .ripple {
-    position: absolute; width: 28px; height: 28px; border-radius: 50%;
+    position: absolute; width: 26px; height: 26px; border-radius: 50%;
     border: 2px solid rgba(10,132,255,0.95); background: rgba(10,132,255,0.28);
     transform: translate(-50%, -50%) scale(0.35); opacity: 1; pointer-events: none;
-    transition: transform 260ms ease-out, opacity 260ms ease-out;
+    transition-property: transform, opacity; transition-duration: 240ms; transition-timing-function: ease-out;
   }
   .ripple.go { transform: translate(-50%, -50%) scale(1.45); opacity: 0; }
 
-  .deck-area { display: flex; flex-direction: column; align-items: center; gap: 8px; flex-shrink: 0; }
-  .glass-pill {
-    display: flex; align-items: center; gap: 4px; padding: 5px 8px; border-radius: 999px;
+  #duo-strip {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 4px 10px 4px 4px; border-radius: 999px;
     background: var(--dh-glass);
-    backdrop-filter: blur(22px) saturate(180%); -webkit-backdrop-filter: blur(22px) saturate(180%);
+    backdrop-filter: blur(20px) saturate(180%); -webkit-backdrop-filter: blur(20px) saturate(180%);
     border: 1px solid var(--dh-rim);
-    box-shadow: 0 8px 24px rgba(0,0,0,0.28), inset 0 1px 0 rgba(255,255,255,0.08);
+    box-shadow: 0 6px 20px rgba(0,0,0,0.22), inset 0 1px 0 rgba(255,255,255,0.06);
+    flex-shrink: 0;
   }
-  .glass-pill .sep { width: 1px; height: 16px; background: var(--dh-divider); margin: 0 3px; }
-  .deck-btn { height: 30px; min-width: 30px; padding: 0 9px; border-radius: 999px; font-size: 12px; font-weight: 500; }
-  .deck-btn.icon-only { width: 30px; padding: 0; }
-  .deck-btn:hover { background: var(--dh-glass-hover); }
-  .deck-btn.active { background: var(--dh-glass-active); color: var(--dh-accent); border-color: rgba(10,132,255,0.35); }
-
-  .pose-seg { display: inline-flex; gap: 2px; padding: 2px; border-radius: 999px; background: rgba(0,0,0,0.25); border: 1px solid var(--dh-rim); }
-  .pose-btn { height: 24px; padding: 0 9px; border-radius: 999px; font-size: 11px; font-weight: 500; color: var(--dh-muted); }
-  .pose-btn.active { background: var(--dh-accent); color: #fff; }
-  .hinge-slider { -webkit-appearance: none; appearance: none; width: 92px; height: 4px; border-radius: 99px; background: var(--dh-divider); cursor: pointer; }
-  .hinge-slider::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; border-radius: 50%; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,0.35); }
-  .hinge-deg { font-size: 11px; font-weight: 600; color: var(--dh-muted); font-variant-numeric: tabular-nums; min-width: 30px; text-align: right; }
-
-  .dpad {
-    position: relative; width: 78px; height: 78px; border-radius: 50%;
-    background: rgba(0,0,0,0.28); border: 1px solid var(--dh-rim-strong); flex-shrink: 0;
-  }
-  .dpad button { position: absolute; width: 24px; height: 24px; border-radius: 50%; color: var(--dh-muted); padding: 0; }
-  .dpad button:hover { background: var(--dh-glass-hover); color: var(--dh-text); }
-  .dpad .up { top: 2px; left: 50%; transform: translateX(-50%); }
-  .dpad .down { bottom: 2px; left: 50%; transform: translateX(-50%); }
-  .dpad .left { left: 2px; top: 50%; transform: translateY(-50%); }
-  .dpad .right { right: 2px; top: 50%; transform: translateY(-50%); }
-  .dpad .ok { top: 50%; left: 50%; transform: translate(-50%,-50%); width: 28px; height: 28px; background: var(--dh-glass); border: 1px solid var(--dh-rim-strong); color: var(--dh-text); font-size: 10px; font-weight: 600; }
-  .tv-actions { display: grid; grid-template-columns: repeat(2, auto); gap: 5px; }
+  .pose-seg { display: inline-flex; gap: 2px; padding: 2px; border-radius: 999px; background: rgba(0,0,0,0.22); }
+  .pose-btn { height: 22px; padding: 0 9px; border-radius: 999px; font-size: 11px; font-weight: 500; color: var(--dh-muted); }
+  .pose-btn:hover { color: var(--dh-text); }
+  .pose-btn.active { background: var(--dh-accent); color: #fff; box-shadow: 0 1px 4px rgba(10,132,255,0.36); }
+  .hinge-slider { -webkit-appearance: none; appearance: none; width: 88px; height: 4px; border-radius: 99px; background: var(--dh-divider); cursor: pointer; }
+  .hinge-slider::-webkit-slider-thumb { -webkit-appearance: none; width: 13px; height: 13px; border-radius: 50%; background: #fff; border: 1px solid rgba(0,0,0,0.20); box-shadow: 0 1px 4px rgba(0,0,0,0.34); }
+  .hinge-deg { font-size: 11px; font-weight: 600; color: var(--dh-muted); font-variant-numeric: tabular-nums; min-width: 28px; text-align: right; }
 
   .kbd-pop {
-    display: none; align-items: center; gap: 6px; padding: 5px 6px 5px 12px; border-radius: 999px;
-    background: var(--dh-glass); backdrop-filter: blur(22px); border: 1px solid var(--dh-rim-strong);
-    width: min(320px, calc(100vw - 32px));
+    display: none; align-items: center; gap: 6px;
+    position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%);
+    padding: 5px 6px 5px 12px; border-radius: 999px;
+    background: var(--dh-glass); backdrop-filter: blur(22px) saturate(180%);
+    border: 1px solid var(--dh-rim-strong); box-shadow: 0 12px 30px rgba(0,0,0,0.38);
+    width: min(320px, calc(100% - 24px)); z-index: 15;
   }
   .kbd-pop.show { display: flex; }
   .kbd-pop input { flex: 1; min-width: 0; border: none; background: transparent; color: var(--dh-text); font: inherit; outline: none; user-select: text; -webkit-user-select: text; }
-  .kbd-send { height: 26px; padding: 0 11px; border-radius: 999px; background: var(--dh-accent); color: #fff; font-size: 12px; font-weight: 500; }
+  .kbd-pop input::placeholder { color: var(--dh-muted); }
+  .kbd-send { height: 24px; padding: 0 11px; border-radius: 999px; background: var(--dh-accent); color: #fff; font-size: 11px; font-weight: 500; }
+
+  footer {
+    display: flex; align-items: center; justify-content: center; gap: 2px; flex-wrap: wrap;
+    min-height: 44px; padding: 6px 12px;
+    background: var(--dh-chrome);
+    backdrop-filter: blur(20px) saturate(180%); -webkit-backdrop-filter: blur(20px) saturate(180%);
+    border-top: 1px solid var(--dh-rim); flex-shrink: 0; z-index: 10;
+  }
+  .deck-btn { height: 29px; padding: 0 9px; border-radius: 7px; color: var(--dh-muted); font-size: 11.5px; font-weight: 500; }
+  .deck-btn:hover { background: var(--dh-glass-hover); color: var(--dh-text); }
+  .deck-btn.active { background: var(--dh-glass-active); color: var(--dh-accent); border-color: rgba(10,132,255,0.30); }
+  .dpad-inline { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: 8px; background: rgba(0,0,0,0.22); border: 1px solid var(--dh-rim); }
+  .dpad-inline .deck-btn { height: 26px; width: 26px; padding: 0; }
+  .dpad-inline .ok-btn { width: auto; padding: 0 8px; font-size: 10.5px; font-weight: 600; color: var(--dh-text); }
 
   .toast {
-    position: absolute; top: 12px; left: 50%; transform: translateX(-50%);
-    background: rgba(18, 20, 25, 0.9); border: 1px solid rgba(255,255,255,0.14);
-    color: var(--dh-text); padding: 5px 12px; border-radius: 999px; font-size: 12px;
-    pointer-events: none; opacity: 0; transition: opacity 160ms; z-index: 20;
+    position: absolute; top: 12px; left: 50%; transform: translateX(-50%) translateY(-4px);
+    background: rgba(18, 20, 25, 0.90); backdrop-filter: blur(16px); border: 1px solid rgba(255,255,255,0.14);
+    color: var(--dh-text); padding: 4px 12px; border-radius: 999px; font-size: 11px; font-weight: 500;
+    pointer-events: none; opacity: 0; transition-property: opacity, transform; transition-duration: 160ms; z-index: 20;
   }
-  .toast.show { opacity: 1; }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 </style>
 </head>
 <body>
@@ -201,7 +218,7 @@ export function renderPreviewHtml(opts: PreviewPageOptions): string {
     <div class="meta">
       <span id="dot" class="dot"></span>
       <span class="title">${escapeHtml(opts.name)}</span>
-      <span id="mode" class="sub">${opts.hasMjpeg ? 'Live MJPEG' : 'Snapshot'} · ${escapeHtml(opts.host)}</span>
+      <span id="mode" class="host-pill">${opts.hasMjpeg ? 'Live MJPEG' : 'Snapshot'} · ${escapeHtml(opts.host)}</span>
     </div>
     <div class="actions">
       <button id="btn-unblock" class="warn-btn" style="display:none">Unlock Touch</button>
@@ -219,25 +236,18 @@ export function renderPreviewHtml(opts: PreviewPageOptions): string {
 
   <main class="stage">
     <div id="toast" class="toast"></div>
-    <div class="bezel-wrap">
+    <div class="bezel-wrap" id="bezel-wrap">
       <div class="frame" id="frame">
         <div class="screen-clip" id="clip">
           <img id="screen" alt="${escapeHtml(opts.name)} screen" draggable="false" />
           <div id="fold-crease"></div>
         </div>
       </div>
-    </div>
-
-    <div class="deck-area">
-      <form class="kbd-pop" id="kbd-pop">
-        <input id="type-input" type="text" placeholder="Type text to device…" autocomplete="off" />
-        <button type="submit" class="kbd-send">Send</button>
-      </form>
 
       ${
         isFoldable
-          ? `<div class="glass-pill" id="duo-strip">
-        <div class="pose-seg">
+          ? `<div id="duo-strip">
+        <div class="pose-seg" role="group" aria-label="iPhone Duo Pose">
           <button type="button" class="pose-btn" data-pose="0">Closed</button>
           <button type="button" class="pose-btn" data-pose="120">Book</button>
           <button type="button" class="pose-btn active" data-pose="180">Open</button>
@@ -247,56 +257,58 @@ export function renderPreviewHtml(opts: PreviewPageOptions): string {
       </div>`
           : ''
       }
-
-      ${
-        isTv
-          ? `<div class="glass-pill" style="border-radius:18px;padding:6px 12px;gap:10px">
-        <div class="dpad">
-          <button type="button" class="up" data-btn="up" title="Up (↑)">▲</button>
-          <button type="button" class="down" data-btn="down" title="Down (↓)">▼</button>
-          <button type="button" class="left" data-btn="left" title="Left (←)">◀</button>
-          <button type="button" class="right" data-btn="right" title="Right (→)">▶</button>
-          <button type="button" class="ok" data-btn="select" title="Select (Enter)">OK</button>
-        </div>
-        <div class="tv-actions">
-          <button type="button" class="deck-btn" data-btn="menu" title="Back (Esc)">Back</button>
-          <button type="button" class="deck-btn" data-btn="home" title="TV / Home">TV</button>
-          <button type="button" class="deck-btn" data-btn="play_pause" title="Play / Pause (Space)">Play</button>
-          <button type="button" class="deck-btn" data-btn="siri" title="Siri">Siri</button>
-          <button type="button" class="deck-btn" style="grid-column:span 2" data-action="keyboard">Keyboard</button>
-        </div>
-      </div>`
-          : isAndroid
-            ? `<div class="glass-pill">
-        <button type="button" class="deck-btn" data-btn="back">Back</button>
-        <button type="button" class="deck-btn" data-btn="home">Home</button>
-        <button type="button" class="deck-btn" data-btn="recents">Recents</button>
-        <span class="sep"></span>
-        <button type="button" class="deck-btn" id="btn-rotate">Rotate</button>
-        <button type="button" class="deck-btn" data-btn="power">Power</button>
-        <button type="button" class="deck-btn" data-btn="volume_down">Vol−</button>
-        <button type="button" class="deck-btn" data-btn="volume_up">Vol+</button>
-        <span class="sep"></span>
-        <button type="button" class="deck-btn" data-action="keyboard">Keyboard</button>
-      </div>`
-            : `<div class="glass-pill">
-        <button type="button" class="deck-btn" data-btn="home">Home</button>
-        <button type="button" class="deck-btn" data-btn="app_switcher">Switcher</button>
-        <button type="button" class="deck-btn" id="btn-rotate">Rotate</button>
-        <span class="sep"></span>
-        <button type="button" class="deck-btn" data-btn="lock">Lock</button>
-        <button type="button" class="deck-btn" data-btn="siri">Siri</button>
-        <span class="sep"></span>
-        <button type="button" class="deck-btn" data-action="keyboard">Keyboard</button>
-      </div>`
-      }
     </div>
+
+    <form class="kbd-pop" id="kbd-pop">
+      <input id="type-input" type="text" placeholder="Type text to device…" autocomplete="off" />
+      <button type="submit" class="kbd-send">Send</button>
+    </form>
   </main>
+
+  <footer>
+    ${
+      isTv
+        ? `<div class="dpad-inline">
+      <button type="button" class="deck-btn" data-btn="left" title="Left (←)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 4.5 6 8l3.5 3.5"/></svg></button>
+      <button type="button" class="deck-btn" data-btn="up" title="Up (↑)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 9.5 8 6l3.5 3.5"/></svg></button>
+      <button type="button" class="deck-btn ok-btn" data-btn="select" title="Select (Enter)">OK</button>
+      <button type="button" class="deck-btn" data-btn="down" title="Down (↓)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></button>
+      <button type="button" class="deck-btn" data-btn="right" title="Right (→)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 4.5 10 8l-3.5 3.5"/></svg></button>
+    </div>
+    <span class="bar-sep"></span>
+    <button type="button" class="deck-btn" data-btn="menu" title="Back (Esc)">Back</button>
+    <button type="button" class="deck-btn" data-btn="home" title="TV / Home">TV</button>
+    <button type="button" class="deck-btn" data-btn="play_pause" title="Play / Pause (Space)">Play</button>
+    <button type="button" class="deck-btn" data-btn="siri" title="Siri">Siri</button>
+    <span class="bar-sep"></span>
+    <button type="button" class="deck-btn" data-action="keyboard">Type</button>`
+        : isAndroid
+          ? `<button type="button" class="deck-btn" data-btn="back">Back</button>
+    <button type="button" class="deck-btn" data-btn="home">Home</button>
+    <button type="button" class="deck-btn" data-btn="recents">Recents</button>
+    <span class="bar-sep"></span>
+    <button type="button" class="deck-btn" id="btn-rotate">Rotate</button>
+    <button type="button" class="deck-btn" data-btn="power">Power</button>
+    <button type="button" class="deck-btn" data-btn="volume_down">Vol−</button>
+    <button type="button" class="deck-btn" data-btn="volume_up">Vol+</button>
+    <span class="bar-sep"></span>
+    <button type="button" class="deck-btn" data-action="keyboard">Type</button>`
+          : `<button type="button" class="deck-btn" data-btn="home">Home</button>
+    <button type="button" class="deck-btn" data-btn="app_switcher">Switcher</button>
+    <button type="button" class="deck-btn" id="btn-rotate">Rotate</button>
+    <span class="bar-sep"></span>
+    <button type="button" class="deck-btn" data-btn="lock">Lock</button>
+    <button type="button" class="deck-btn" data-btn="siri">Siri</button>
+    <span class="bar-sep"></span>
+    <button type="button" class="deck-btn" data-action="keyboard">Type</button>`
+    }
+  </footer>
 
 <script>
 const CFG = ${configJson};
 const img = document.getElementById('screen');
 const clip = document.getElementById('clip');
+const bezelWrap = document.getElementById('bezel-wrap');
 const dot = document.getElementById('dot');
 const modeEl = document.getElementById('mode');
 const toastEl = document.getElementById('toast');
@@ -304,11 +316,14 @@ const foldCreaseEl = document.getElementById('fold-crease');
 const kbdPopEl = document.getElementById('kbd-pop');
 const typeInputEl = document.getElementById('type-input');
 const btnAppearance = document.getElementById('btn-appearance');
+const duoStrip = document.getElementById('duo-strip');
 
 let pollTimer = null;
 let pollInFlight = false;
 let orientation = 'portrait';
-let appliedRotation = null;
+let appliedRotationDeg = 0;
+let lastNatW = 0;
+let lastNatH = 0;
 let appearance = 'light';
 let hingeAngle = 180;
 let toastTimer = null;
@@ -385,46 +400,59 @@ async function sendInput(payload) {
 }
 
 function applyRotationLayout() {
-  const isLand = orientation !== 'portrait';
-  const needRotate =
-    isLand && !CFG.isAndroid && !CFG.isTv &&
-    (!img.naturalWidth || img.naturalHeight > img.naturalWidth);
-  appliedRotation = needRotate ? orientation : null;
-  if (!needRotate) {
-    clip.style.width = '';
-    clip.style.height = '';
-    img.style.width = '';
-    img.style.height = '';
-    img.style.maxWidth = '';
-    img.style.maxHeight = '';
-    img.style.transform = '';
-    foldCreaseEl.classList.remove('horizontal');
-    return;
-  }
   const nw = img.naturalWidth || 390;
   const nh = img.naturalHeight || 844;
-  const maxW = Math.max(240, window.innerWidth - 56);
-  const maxH = Math.max(200, window.innerHeight - 195);
-  const scale = Math.min(maxW / nh, maxH / nw);
-  const dispW = Math.round(nh * scale);
-  const dispH = Math.round(nw * scale);
+  lastNatW = nw;
+  lastNatH = nh;
+  const canRotate = !CFG.isAndroid && !CFG.isTv;
+  const isDuoInner = Boolean(CFG.isFoldable && Math.max(nw, nh) >= 2400);
+  if (CFG.isFoldable && img.naturalWidth) {
+    if (!isDuoInner && hingeAngle > 15) updateHingeUI(0);
+    else if (isDuoInner && hingeAngle <= 15) updateHingeUI(180);
+  }
+  const baseDeg = canRotate && isDuoInner && nh > nw ? 90 : 0;
+  const orientDeg = !canRotate || nh <= nw
+    ? 0
+    : orientation === 'landscape_left'
+      ? 90
+      : orientation === 'landscape_right'
+        ? 270
+        : 0;
+  const totalDeg = (baseDeg + orientDeg) % 360;
+  appliedRotationDeg = totalDeg;
+
+  const swap = totalDeg === 90 || totalDeg === 270;
+  const targetW = swap ? nh : nw;
+  const targetH = swap ? nw : nh;
+  const duoReserve = duoStrip ? (duoStrip.offsetHeight || 34) + 16 : 0;
+  const maxW = Math.max(180, bezelWrap.clientWidth - (CFG.isTv ? 16 : 22));
+  const maxH = Math.max(160, bezelWrap.clientHeight - (CFG.isTv ? 24 : 22) - duoReserve);
+  const scale = Math.min(maxW / targetW, maxH / targetH);
+  const dispW = Math.max(1, Math.floor(targetW * scale));
+  const dispH = Math.max(1, Math.floor(targetH * scale));
+
   clip.style.width = dispW + 'px';
   clip.style.height = dispH + 'px';
-  img.style.maxWidth = 'none';
-  img.style.maxHeight = 'none';
-  img.style.width = dispH + 'px';
-  img.style.height = dispW + 'px';
-  img.style.transform = orientation === 'landscape_right' ? 'rotate(-90deg)' : 'rotate(90deg)';
-  foldCreaseEl.classList.add('horizontal');
+  img.style.width = (swap ? dispH : dispW) + 'px';
+  img.style.height = (swap ? dispW : dispH) + 'px';
+  img.style.transform = totalDeg ? 'rotate(' + totalDeg + 'deg)' : '';
+  foldCreaseEl.classList.toggle('horizontal', dispH > dispW);
 }
 img.addEventListener('load', applyRotationLayout);
 window.addEventListener('resize', applyRotationLayout);
+// Detect live MJPEG resolution changes when iPhone Duo folds/unfolds between outer & inner displays.
+setInterval(() => {
+  if (img.naturalWidth && (img.naturalWidth !== lastNatW || img.naturalHeight !== lastNatH)) {
+    applyRotationLayout();
+  }
+}, 250);
 
 function toSensorCoords(vx, vy) {
   let rx = vx;
   let ry = vy;
-  if (appliedRotation === 'landscape_left') { rx = vy; ry = 1 - vx; }
-  else if (appliedRotation === 'landscape_right') { rx = 1 - vy; ry = vx; }
+  if (appliedRotationDeg === 90) { rx = vy; ry = 1 - vx; }
+  else if (appliedRotationDeg === 180) { rx = 1 - vx; ry = 1 - vy; }
+  else if (appliedRotationDeg === 270) { rx = 1 - vy; ry = vx; }
   return {
     x: Number(Math.max(0, Math.min(1, rx)).toFixed(4)),
     y: Number(Math.max(0, Math.min(1, ry)).toFixed(4))
@@ -447,7 +475,7 @@ function showRipple(px, py) {
   el.style.top = py + 'px';
   clip.appendChild(el);
   requestAnimationFrame(() => el.classList.add('go'));
-  setTimeout(() => el.remove(), 300);
+  setTimeout(() => el.remove(), 260);
 }
 
 function interpolateSwipe(p1, p2, steps) {
@@ -537,7 +565,6 @@ if (rotateBtn) {
   });
 }
 
-const duoStrip = document.getElementById('duo-strip');
 const hingeSlider = document.getElementById('hinge-slider');
 const hingeDeg = document.getElementById('hinge-deg');
 function updateHingeUI(deg) {
