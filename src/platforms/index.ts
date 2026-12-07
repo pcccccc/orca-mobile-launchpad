@@ -13,11 +13,19 @@ import {
 import { preferredAndroidDestination, preferredModule, summarizeAndroidCrash } from './android-parse'
 import { findProjects as findIosProjects, listAppSchemes, listDevices as listIosDevices, listSchemes, startRun as startIosRun } from './ios'
 import { inferAppleOsFamily, preferredDestination as preferredIosDestination, preferredScheme, summarizeCrash } from './ios-parse'
+import { findAppIcon } from './app-icon'
 
 /** iOS projects first (Xcode workspace before project), then Gradle builds. */
 export async function findProjects(root: string): Promise<ProjectRef[]> {
   const [ios, android] = await Promise.all([findIosProjects(root), findAndroidProjects(root)])
-  return [...ios, ...android]
+  const [iosIcon, androidIcon] = await Promise.all([
+    ios.length ? findAppIcon(root, 'ios') : Promise.resolve(undefined),
+    android.length ? findAppIcon(root, 'android') : Promise.resolve(undefined)
+  ])
+  return [
+    ...ios.map((p) => (iosIcon ? { ...p, icon: iosIcon } : p)),
+    ...android.map((p) => (androidIcon ? { ...p, icon: androidIcon } : p))
+  ]
 }
 
 /** The platform of a project path, by the project list it came from (`.xc*` means iOS). */

@@ -53,6 +53,8 @@ export type ProjectRef = {
   label: string
   /** Gradle's rootProject.name, the app's name on Android. */
   name?: string
+  /** Optional 96x96 PNG data URI for the project's real App Icon. */
+  icon?: string
 }
 
 export type WorkspaceConfig = {
@@ -109,6 +111,8 @@ export type RunState = {
   platform?: Platform
   /** Transport that started this run (`local`, `bridge`, or `ssh`). */
   transport?: RemoteTransportKind
+  /** Optional 96x96 PNG data URI of the running app's icon. */
+  appIcon?: string
 }
 
 export type WorkspaceInfo = {

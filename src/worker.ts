@@ -645,6 +645,22 @@ export default function activate(orca: OrcaWorkerApi): void {
     saving = saving.then(() => orca.storage.set(RUNS_KEY, toJson(entries))).catch((e) => orca.log(`save runs: ${(e as Error).message}`))
   }
 
+  async function hydrateRunIcon(key: string, workspace: WorkspaceInfo, platform?: Platform): Promise<void> {
+    try {
+      const projs = workspace.environment
+        ? await (await remoteManager.resolve(workspace.environment)).findProjects(workspace.path)
+        : await findProjects(workspace.path)
+      const hit = (platform ? projs.find((p) => p.platform === platform && p.icon) : undefined) ?? projs.find((p) => p.icon)
+      if (!hit?.icon) return
+      const cur = runs.get(key)
+      if (!cur || cur.appIcon === hit.icon) return
+      setRun(key, { ...cur, appIcon: hit.icon })
+      void publish()
+    } catch {
+      // Icon hydration is purely cosmetic; ignore remote/fs errors.
+    }
+  }
+
   /** Brings back the runs of an earlier worker: those still alive resume, the rest get their last phase. */
   async function restoreRuns(): Promise<void> {
     const stored = (await orca.storage.get(RUNS_KEY).catch(() => null)) as
@@ -665,6 +681,7 @@ export default function activate(orca: OrcaWorkerApi): void {
             if (poll.alive) {
               runs.set(key, run)
               startRemotePolling(workspace, run.statusPath, backend)
+              if (!run.appIcon) void hydrateRunIcon(key, workspace, run.platform)
               continue
             }
             const word = poll.rawStatus.split(':')[0] as RunPhase
@@ -684,6 +701,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       if (ongoing && run.pid && isAlive(run.pid)) {
         runs.set(key, run)
         startPolling(workspace, statusFile)
+        if (!run.appIcon) void hydrateRunIcon(key, workspace, run.platform)
         continue
       }
       if (ongoing) {
@@ -1034,6 +1052,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       } catch (e) {
         orca.log(`remote terminal.create: ${(e as Error).message}`)
       }
+      const appIcon = projects.find((p) => p.path === config.project)?.icon
       runWorkspaces.set(key, workspace)
       setRun(key, {
         phase: 'preparing',
@@ -1051,6 +1070,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         destinationUdid: dest.udid,
         destinationKind: dest.kind,
         ...(dest.osFamily ? { destinationOsFamily: dest.osFamily } : {}),
+        ...(appIcon ? { appIcon } : {}),
         transport: backend.kind
       })
       startRemotePolling(workspace, started.statusFile, backend)
@@ -1087,6 +1107,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       title: `▶ ${displayTarget(config.scheme!)}`,
       command: await followCommand(outFile, pid)
     })
+    const localAppIcon = projects.find((p) => p.path === config.project)?.icon
     runWorkspaces.set(key, workspace)
     setRun(key, {
       phase: 'preparing',
@@ -1104,6 +1125,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       destinationUdid: dest.udid,
       destinationKind: dest.kind,
       ...(dest.osFamily ? { destinationOsFamily: dest.osFamily } : {}),
+      ...(localAppIcon ? { appIcon: localAppIcon } : {}),
       transport: 'local'
     })
     startPolling(workspace, statusFile)
