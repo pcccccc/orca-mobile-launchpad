@@ -2,7 +2,7 @@
 // terminal, following its output, and stopping it.
 import { spawn } from 'node:child_process'
 import { closeSync, existsSync, openSync } from 'node:fs'
-import { chmod, mkdir, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, open, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { shellQuote } from '../exec'
@@ -78,6 +78,28 @@ export function stopProcessGroup(pid: number): void {
     process.kill(-pid, 'SIGTERM')
   } catch {
     // Already gone.
+  }
+}
+
+/** Reads at most the last `maxBytes` of a file without loading large logs into memory. */
+export async function readFileTail(path: string, maxBytes = 24_576): Promise<string> {
+  const fh = await open(path, 'r')
+  try {
+    const info = await fh.stat()
+    const size = info.size
+    if (size <= 0) return ''
+    const len = Math.min(size, maxBytes)
+    const buf = Buffer.allocUnsafe(len)
+    const { bytesRead } = await fh.read(buf, 0, len, size - len)
+    const text = buf.subarray(0, bytesRead).toString('utf8')
+    // When reading mid-file, drop the potentially truncated first line.
+    if (size > len) {
+      const nl = text.indexOf('\n')
+      return nl >= 0 ? text.slice(nl + 1) : text
+    }
+    return text
+  } finally {
+    await fh.close()
   }
 }
 

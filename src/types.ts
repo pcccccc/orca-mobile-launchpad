@@ -91,6 +91,8 @@ export type RunState = {
   logPath?: string
   errors?: string[]
   logTail?: string
+  /** Live trimmed build output shown while compiling/installing (not persisted to storage). */
+  liveLog?: string
   /** Crash report on disk, and its summary, when the app crashed after launching. */
   crashPath?: string
   crashTitle?: string

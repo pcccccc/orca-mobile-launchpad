@@ -12,6 +12,7 @@ import { adbTransport, parseAdbDevices, parseIncludedModules, parseVariants } fr
 import { RUN_SCRIPT as IOS_RUN_SCRIPT, containerFlag } from '../platforms/ios'
 import {
   extractBuildErrors,
+  formatLiveLog,
   logTail,
   parseDevicectlDevices,
   parseSchemes,
@@ -478,22 +479,39 @@ printf 'PID=%s\\nSTATUS=%s\\nLOG=%s\\nOUT=%s\\nFOLLOW=%s\\n' "$PID" "$STATUS" "$
     pid?: number
     statusFile: string
     logPath?: string
+    outPath?: string
     lastRaw?: string
+    includeLog?: boolean
   }): Promise<RemoteRunPollResult> {
     const pid = params.pid ?? 0
     const qStatus = shellQuote(params.statusFile)
+    const livePath = params.includeLog ? params.outPath || params.logPath : undefined
+    const qLive = livePath ? shellQuote(livePath) : ''
+    const liveSnippet = livePath
+      ? `LOGB64=""\n[ -f ${qLive} ] && LOGB64=$(tail -c 24576 ${qLive} 2>/dev/null | base64 | tr -d '\\r\\n')\nprintf 'LOGB64=%s\\n' "$LOGB64"\n`
+      : ''
     const script = `
 ALIVE=0
 if [ "${pid}" -gt 0 ] && kill -0 "${pid}" 2>/dev/null; then ALIVE=1; fi
 RAW=""
 [ -f ${qStatus} ] && RAW=$(cat ${qStatus} 2>/dev/null | tr -d '\\r')
 printf 'ALIVE=%s\\nRAW=%s\\n' "$ALIVE" "$RAW"
-`
+${liveSnippet}`
     const { stdout } = await this.runRemote(script, 12_000)
     const lines = stdout.split('\n')
     const alive = lines.find((l) => l.startsWith('ALIVE='))?.slice(6).trim() === '1'
     const rawStatus = (lines.find((l) => l.startsWith('RAW='))?.slice(4) ?? '').trim()
     const result: RemoteRunPollResult = { alive, rawStatus }
+    const logB64 = lines.find((l) => l.startsWith('LOGB64='))?.slice(7).trim()
+    if (logB64) {
+      try {
+        const decoded = Buffer.from(logB64, 'base64').toString('utf8')
+        const formatted = formatLiveLog(decoded)
+        if (formatted) result.liveLog = formatted
+      } catch {
+        // Ignore malformed tail decode.
+      }
+    }
     if (rawStatus && rawStatus !== (params.lastRaw ?? '')) {
       const [word, ...rest] = rawStatus.split(':')
       const phase = word as RunPhase

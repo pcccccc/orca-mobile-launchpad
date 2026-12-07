@@ -328,6 +328,58 @@
     transition: width 260ms ease-out;
   }
 
+  /* Live Build Output Console — flat sunken inset, 10px radius, 0.5px hairline */
+  .live-log {
+    margin-top: 12px;
+    border-radius: 10px;
+    background: rgba(0, 0, 0, 0.24);
+    box-shadow: inset 0 0 0 0.5px var(--line);
+    overflow: hidden;
+  }
+  html.light .live-log { background: rgba(0, 0, 0, 0.036); }
+  .live-log-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    height: 30px; padding: 0 8px 0 11px;
+  }
+  .live-log.open .live-log-head {
+    box-shadow: inset 0 -0.5px 0 var(--divider);
+  }
+  .live-log-toggle {
+    flex: 1; min-width: 0; height: 100%; justify-content: flex-start; gap: 6px;
+    font-size: 11.5px; font-weight: 500; color: var(--ink-2); padding: 0;
+  }
+  .live-log-toggle:hover { color: var(--ink); }
+  .live-log-toggle svg { width: 13px; height: 13px; color: var(--ink-3); }
+  .live-log-count {
+    font-size: 10.5px; font-weight: 400; color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
+  }
+  .live-log-actions {
+    display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0;
+  }
+  .live-log-mini {
+    height: 22px; padding: 0 7px; border-radius: 6px;
+    font-size: 11px; font-weight: 500; color: var(--ink-2); gap: 4px;
+  }
+  .live-log-mini:hover { background: var(--surface-hover); color: var(--ink); }
+  .live-log-mini svg { width: 12px; height: 12px; }
+  .live-log-chev { color: var(--ink-3); transition: transform 140ms ease; }
+  .live-log.open .live-log-chev { transform: rotate(180deg); }
+  .live-log-body {
+    display: none;
+    margin: 0; padding: 9px 11px;
+    max-height: 196px; overflow-y: auto; overflow-x: auto;
+    font: 11px/1.55 var(--mono); color: var(--ink-2);
+    white-space: pre-wrap; word-break: break-word;
+    user-select: text; -webkit-user-select: text;
+    scrollbar-width: thin;
+  }
+  .live-log.open .live-log-body { display: block; }
+  .log-step { color: var(--accent); font-weight: 500; }
+  .log-err { color: var(--danger); }
+  .log-warn { color: var(--warn); }
+  .log-muted { color: var(--ink-3); }
+
   /* Concentric Segmented Control: outer 10px - 3px pad = 7px active thumb */
   .seg-row {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -489,6 +541,7 @@ let pickerOpen = readPref('pickerOpen', true);
 let destTab = readPref('destTab', 'simulators');
 let buildOpen = false;
 let logOpen = false;
+let liveLogOpen = readPref('liveLogOpen', true);
 let schemesKey = null;
 let hostKey = null;
 let tokenDraft = '';
@@ -707,6 +760,50 @@ function renderAvatar(iconDataUri, fallbackSvg, alt) {
   return `<div class="icon-tile">${fallbackSvg}</div>`;
 }
 
+function wsKey(ws) {
+  if (!ws) return '';
+  return ws.environment ? 'env:' + ws.environment.id + ':' + ws.path : ws.path;
+}
+
+function renderLogLinesHtml(text) {
+  if (!text) return '<span class="log-muted">Waiting for build output…</span>';
+  return text.split('\n').map((line) => {
+    const safe = esc(line);
+    if (/^(▸|\*\* BUILD )/.test(line)) return '<span class="log-step">' + safe + '</span>';
+    if (/(\berror:|fatal error|❌|✗ |^e: |^ERROR:|FAILED)/i.test(line)) return '<span class="log-err">' + safe + '</span>';
+    if (/(\bwarning:|⚠️|^w: )/i.test(line)) return '<span class="log-warn">' + safe + '</span>';
+    return safe;
+  }).join('\n');
+}
+
+function logLineCountLabel(text) {
+  if (!text) return '';
+  const n = text.split('\n').length;
+  return n === 1 ? '1 line' : n + ' lines';
+}
+
+function renderLiveLogBox(key, liveLog, terminalActionHtml) {
+  const count = logLineCountLabel(liveLog);
+  return `
+    <div class="live-log${liveLogOpen ? ' open' : ''}">
+      <div class="live-log-head">
+        <button type="button" class="live-log-toggle" data-act="toggle-live-log">
+          ${ICO.terminal}
+          <span>Build output</span>
+          <span class="live-log-count" data-live-log-count="${esc(key)}">${esc(count)}</span>
+        </button>
+        <div class="live-log-actions">
+          ${terminalActionHtml || ''}
+          <button type="button" class="live-log-mini" data-act="toggle-live-log" title="${liveLogOpen ? 'Collapse build log' : 'Expand build log'}">
+            <svg class="live-log-chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m4.5 6.25 3.5 3.5 3.5-3.5"/></svg>
+          </button>
+        </div>
+      </div>
+      <pre class="live-log-body" data-live-log="${esc(key)}">${renderLogLinesHtml(liveLog)}</pre>
+    </div>
+  `;
+}
+
 // ── Rendering ─────────────────────────────────────────────────────────────────────────────────
 function renderOtherRuns(s) {
   if (!s.otherRuns || s.otherRuns.length === 0) return '';
@@ -753,6 +850,7 @@ function renderOtherRuns(s) {
             </div>
             <div class="progress-track"><div class="progress-fill" data-prog-bar="other:${idx}" style="width:${prog}%"></div></div>
           </div>
+          ${renderLiveLogBox(wsKey(ws), r.liveLog, '')}
         ` : isErr ? `
           <div class="err-text" style="margin-top:14px">${esc(r.phase === 'crashed' ? (r.crashTitle || 'Crashed') : ((r.errors && r.errors[0]) || r.message || 'Build failed'))}</div>
         ` : ''}
@@ -851,6 +949,13 @@ function renderLaunchCard(s) {
           </div>
           <div class="progress-track"><div class="progress-fill" data-prog-bar="main" style="width:${prog}%"></div></div>
         </div>
+        ${renderLiveLogBox(
+          wsKey(s.workspace),
+          run.liveLog,
+          s.canNavigate && run.terminalId
+            ? `<button type="button" class="live-log-mini" data-act="open-terminal" title="Open in Terminal">${ICO.terminal}<span>Terminal</span></button>`
+            : ''
+        )}
       ` : ''}
 
       <div class="kv-list">
@@ -860,10 +965,11 @@ function renderLaunchCard(s) {
 
       ${previewNotice ? `<div class="err-text" style="margin-top:12px;color:var(--warn)">${esc(previewNotice)}</div>` : ''}
 
-      ${canPrev || previewLink ? `
+      ${canPrev || previewLink || (s.canNavigate && run.terminalId && live) ? `
         <div class="hairline"></div>
         <div class="actions-row">
           ${canPrev ? `<button type="button" class="btn ${run.phase === 'running' ? 'btn-primary' : 'btn-secondary'}" data-act="open-preview" data-udid="${esc(previewTarget.udid)}" ${busy ? 'disabled' : ''}>${ICO.preview}<span>Preview</span></button>` : ''}
+          ${s.canNavigate && run.terminalId && live ? `<button type="button" class="btn btn-secondary" data-act="open-terminal" ${busy ? 'disabled' : ''}>${ICO.terminal}<span>Terminal</span></button>` : ''}
           ${previewLink ? `<button type="button" class="link-btn" data-act="open-browser">Open in Browser</button>` : ''}
         </div>
       ` : ''}
@@ -993,12 +1099,13 @@ function renderAlerts(s) {
   }
   if (s.run.phase === 'failed') {
     const errs = s.run.errors || [];
+    const showTail = logOpen || errs.length === 0;
     parts.push(`
       <div class="notice danger">
         <div class="notice-title">${esc(s.run.message || 'Build failed')}</div>
         ${errs.length ? `<pre class="code-block">${esc(errs.join('\n'))}</pre>` : ''}
-        ${s.run.logTail ? `<button type="button" class="link-btn" style="align-self:flex-start;padding:0" data-act="toggle-log">${logOpen ? 'Hide build log' : 'Show build log'}</button>` : ''}
-        ${s.run.logTail && logOpen ? `<pre class="code-block">${esc(s.run.logTail)}</pre>` : ''}
+        ${s.run.logTail && errs.length ? `<button type="button" class="link-btn" style="align-self:flex-start;padding:0" data-act="toggle-log">${logOpen ? 'Hide build log' : 'Show build log'}</button>` : ''}
+        ${s.run.logTail && showTail ? `<pre class="code-block">${esc(s.run.logTail)}</pre>` : ''}
         ${s.run.logPath ? `<div><button type="button" class="btn btn-secondary" data-act="open-log" data-kind="build">${ICO.preview}<span>Open log in Console</span></button></div>` : ''}
       </div>
     `);
@@ -1076,7 +1183,21 @@ function render() {
   }
 
   if (errorMsg) chunks.push(`<div class="err-text">${esc(errorMsg)}</div>`);
+
+  // Capture live log scroll positions before replacing DOM so user scroll-back is respected.
+  const scrollState = new Map();
+  for (const el of root.querySelectorAll('[data-live-log]')) {
+    const k = el.getAttribute('data-live-log');
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 28;
+    scrollState.set(k, { atBottom, top: el.scrollTop });
+  }
   root.innerHTML = chunks.join('');
+  for (const el of root.querySelectorAll('[data-live-log]')) {
+    const k = el.getAttribute('data-live-log');
+    const prev = scrollState.get(k);
+    if (!prev || prev.atBottom) el.scrollTop = el.scrollHeight;
+    else el.scrollTop = prev.top;
+  }
 }
 
 // ── Event Delegation ──────────────────────────────────────────────────────────────────────────
@@ -1089,10 +1210,9 @@ root.addEventListener('click', (ev) => {
     const other = state.otherRuns[Number(btn.getAttribute('data-idx'))];
     if (!other) return;
     const ws = other.workspace;
-    const remoteKey = ws.environment ? { key: ws.environment.id + ':' + ws.path } : {};
+    const remoteKey = ws.environment ? { key: wsKey(ws) } : {};
     if (act === 'other-preview') {
-      const key = ws.environment ? ws.environment.id + ':' + ws.path : ws.path;
-      void openPreviewFor(other.run.destinationUdid, key);
+      void openPreviewFor(other.run.destinationUdid, wsKey(ws));
     } else if (act === 'other-term') {
       void guarded('show', () => window.orca.plugin.request('worktree.show', { path: ws.path, ...remoteKey, terminal: true }));
     } else if (act === 'other-ws') {
@@ -1114,6 +1234,15 @@ root.addEventListener('click', (ev) => {
   } else if (act === 'toggle-log') {
     logOpen = !logOpen;
     render();
+  } else if (act === 'toggle-live-log') {
+    liveLogOpen = !liveLogOpen;
+    writePref('liveLogOpen', liveLogOpen);
+    render();
+  } else if (act === 'open-terminal') {
+    const ws = state.workspace;
+    if (!ws) return;
+    const remoteKey = ws.environment ? { key: wsKey(ws) } : {};
+    void guarded('show', () => window.orca.plugin.request('worktree.show', { path: ws.path, ...remoteKey, terminal: true }));
   } else if (act === 'tab') {
     destTab = btn.getAttribute('data-tab') || 'simulators';
     writePref('destTab', destTab);
@@ -1195,6 +1324,30 @@ root.addEventListener('change', (ev) => {
 
 // ── Live Lifecycle & Auto-refresh ─────────────────────────────────────────────────────────────
 window.orca.plugin.on('state.changed', receiveState);
+window.orca.plugin.on('run.log', (pkt) => {
+  if (!state || !pkt || !pkt.key) return;
+  const text = String(pkt.liveLog || '');
+  if (state.workspace && wsKey(state.workspace) === pkt.key && state.run) {
+    state.run.liveLog = text;
+  }
+  if (state.otherRuns) {
+    for (const o of state.otherRuns) {
+      if (o.workspace && wsKey(o.workspace) === pkt.key && o.run) {
+        o.run.liveLog = text;
+      }
+    }
+  }
+  for (const el of root.querySelectorAll('[data-live-log]')) {
+    if (el.getAttribute('data-live-log') !== pkt.key) continue;
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 28;
+    el.innerHTML = renderLogLinesHtml(text);
+    if (atBottom) el.scrollTop = el.scrollHeight;
+  }
+  for (const badge of root.querySelectorAll('[data-live-log-count]')) {
+    if (badge.getAttribute('data-live-log-count') !== pkt.key) continue;
+    badge.textContent = logLineCountLabel(text);
+  }
+});
 window.orca.on('theme', ({ colorScheme }) => {
   document.documentElement.classList.toggle('light', colorScheme === 'light');
   document.documentElement.classList.toggle('dark', colorScheme !== 'light');

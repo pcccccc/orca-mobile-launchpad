@@ -98,7 +98,9 @@ export class BridgeClient implements RemoteBackend {
     pid?: number
     statusFile: string
     logPath?: string
+    outPath?: string
     lastRaw?: string
+    includeLog?: boolean
   }): Promise<RemoteRunPollResult> {
     return this.rpc<RemoteRunPollResult>('run.poll', params as unknown as Record<string, unknown>, 15_000)
   }

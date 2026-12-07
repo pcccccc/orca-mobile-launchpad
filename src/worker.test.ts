@@ -145,13 +145,21 @@ test('a failed build reports its errors and log tail', async () => {
     const started = await worker.request('run')
     assert.equal(started.run.phase, 'preparing')
     const logPath = started.run.logPath!
+    const outPath = started.run.outPath!
     const statusPath = logPath.replace(/build-(\w+)\.log$/, 'status-$1.txt')
+    await writeFile(outPath, '\x1b[1;36m▸ Building App (Debug)\x1b[0m\n[App] Compiling Main.swift\n')
+    await writeFile(statusPath, 'building\n')
+    await new Promise((resolve) => setTimeout(resolve, 1200))
+    const building = await worker.request('state.get')
+    assert.equal(building.run.phase, 'building')
+    assert.match(building.run.liveLog ?? '', /Compiling Main\.swift/)
     await writeFile(logPath, '/a/b/Foo.swift:3:1: error: boom\n** BUILD FAILED **\n')
     await writeFile(statusPath, 'failed:Build failed\n')
     // The worker polls the status file once a second.
     await new Promise((resolve) => setTimeout(resolve, 1300))
     const s = await worker.request('state.get')
     assert.equal(s.run.phase, 'failed')
+    assert.equal(s.run.liveLog, undefined)
     assert.deepEqual(s.run.errors, ['Foo.swift:3:1: error: boom', '** BUILD FAILED **'])
     assert.match(s.run.logTail ?? '', /BUILD FAILED/)
     assert.ok(host.callsOf('notifications.show').length >= 1)

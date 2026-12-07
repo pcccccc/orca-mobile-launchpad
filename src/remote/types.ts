@@ -39,6 +39,7 @@ export type RemoteRunPollResult = {
   rawStatus: string
   errors?: string[]
   logTail?: string
+  liveLog?: string
   crashPath?: string
   crashTitle?: string
   crashSummary?: string
@@ -58,7 +59,9 @@ export interface RemoteBackend {
     pid?: number
     statusFile: string
     logPath?: string
+    outPath?: string
     lastRaw?: string
+    includeLog?: boolean
   }): Promise<RemoteRunPollResult>
   stopRun(pid: number): Promise<void>
   readFile(path: string, maxBytes?: number): Promise<string>

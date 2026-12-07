@@ -203,6 +203,26 @@ export function logTail(log: string, maxLines = 160, maxChars = 12_000): string 
   return tail.trimEnd()
 }
 
+const ANSI_OSC_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g
+const ANSI_CSI_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]/g
+
+/** Cleans ANSI codes and carriage-return overwrites from a live build log and returns its tail. */
+export function formatLiveLog(raw: string, maxLines = 80, maxChars = 6_000): string {
+  if (!raw) return ''
+  const cleaned = raw.replace(ANSI_OSC_RE, '').replace(ANSI_CSI_RE, '').replace(/\r\n/g, '\n')
+  const lines: string[] = []
+  for (const part of cleaned.split('\n')) {
+    const line = (part.includes('\r') ? part.slice(part.lastIndexOf('\r') + 1) : part).trimEnd()
+    if (!line) {
+      if (lines.length > 0 && lines[lines.length - 1] !== '') lines.push('')
+      continue
+    }
+    lines.push(line.length > 280 ? `${line.slice(0, 279)}…` : line)
+  }
+  while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop()
+  return logTail(lines.join('\n'), maxLines, maxChars)
+}
+
 type IpsFrame = { symbol?: string; imageIndex?: number; imageOffset?: number }
 type IpsBody = {
   exception?: { type?: string; signal?: string; codes?: string; subtype?: string }

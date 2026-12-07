@@ -2,6 +2,7 @@ import { assert, test } from 'orca/testing'
 import {
   compareVersions,
   extractBuildErrors,
+  formatLiveLog,
   inferAppleOsFamily,
   logTail,
   schemeBuildsApp,
@@ -190,4 +191,19 @@ test('inferAppleOsFamily detects tvOS scheme naming patterns', () => {
   assert.equal(inferAppleOsFamily('TVPlayer'), 'tvos')
   assert.equal(inferAppleOsFamily('AppleTV'), 'tvos')
   assert.equal(inferAppleOsFamily('ActivityApp'), 'ios')
+})
+
+test('formatLiveLog strips ANSI escapes, resolves CR progress overwrites, and keeps tail', () => {
+  const raw = [
+    '\x1b[1;36m▸ Building AngelLive (Debug)\x1b[0m',
+    'Downloading 10%\rDownloading 50%\rDownloading 100%',
+    '\x1b[32m[AngelLive]\x1b[0m Compiling PlayerView.swift',
+    '',
+    '',
+    '  '
+  ].join('\n')
+  assert.equal(
+    formatLiveLog(raw),
+    ['▸ Building AngelLive (Debug)', 'Downloading 100%', '[AngelLive] Compiling PlayerView.swift'].join('\n')
+  )
 })

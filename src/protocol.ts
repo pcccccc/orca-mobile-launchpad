@@ -66,6 +66,8 @@ declare module 'orca' {
   interface PluginPanelEvents {
     /** Posted after the focused workspace, its config or its run changes. */
     'state.changed': LaunchpadState
+    /** Live build log tail streamed in-place while a workspace is preparing/building/installing. */
+    'run.log': { key: string; liveLog: string }
     /** Posted when the active Device Preview session changes. */
     'preview.changed': PreviewPanelState
     /** Live frame chunk pushed directly from worker to the subscribed Device Preview panel. */

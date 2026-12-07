@@ -249,7 +249,13 @@ step "Building $SCHEME ($CONFIG)"
 if xcbeautify --version > /dev/null 2>&1; then
   xcb build 2>&1 | tee -a "$LOG" | xcbeautify --disable-logging || fail "Build failed"
 else
-  xcb -quiet build 2>&1 | tee -a "$LOG" || fail "Build failed"
+  # Emit concise milestone, warning, and error lines when xcbeautify is absent so live logs stay informative.
+  xcb build 2>&1 | tee -a "$LOG" | awk '
+    /^(CompileSwift|SwiftCompile|CompileC|CompileStoryboard|CompileXIB|CompileAssetCatalog|Ld |MergeSwiftModule|EmitSwiftModule|ProcessInfoPlistFile|CopySwiftLibs|CodeSign|PhaseScriptExecution|LinkStoryboards|RegisterExecutionPolicyException|Validate |Touch |Resolve Package Graph|Fetching |Computing target dependency graph|Build description|\*\* BUILD |▸ |✗ )/ ||
+    /(^| )((fatal )?error:|warning:|note:|xcodebuild: error|Command .* failed)/ {
+      print; fflush();
+    }
+  ' || fail "Build failed"
 fi
 
 BUILD_SETTINGS=$(xcb -showBuildSettings 2> /dev/null)

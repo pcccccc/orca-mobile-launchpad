@@ -25,9 +25,9 @@ import {
 } from '../platforms'
 import { sdkDir } from '../platforms/android'
 import { createSimulator } from '../platforms/ios'
-import { extractBuildErrors, logTail } from '../platforms/ios-parse'
-import { followCommand, isAlive, stopProcessGroup, workDir } from '../platforms/runner'
-import type { AppleOsFamily, Device, Platform, RunPhase } from '../types'
+import { extractBuildErrors, formatLiveLog, logTail } from '../platforms/ios-parse'
+import { followCommand, isAlive, readFileTail, stopProcessGroup, workDir } from '../platforms/runner'
+import { isActive, type AppleOsFamily, type Device, type Platform, type RunPhase } from '../types'
 import { renderPreviewHtml } from './preview-page'
 import type {
   RemotePreviewRequest,
@@ -514,10 +514,24 @@ export async function startBridgeServer(config: BridgeServerConfig): Promise<Bri
         const pid = typeof params.pid === 'number' ? params.pid : undefined
         const statusFile = String(params.statusFile ?? '')
         const logPath = typeof params.logPath === 'string' ? params.logPath : undefined
+        const outPath = typeof params.outPath === 'string' ? params.outPath : undefined
         const lastRaw = typeof params.lastRaw === 'string' ? params.lastRaw : ''
+        const includeLog = Boolean(params.includeLog)
         const rawStatus = statusFile ? (await readFile(statusFile, 'utf8').catch(() => '')).trim() : ''
         const alive = pid ? isAlive(pid) : false
         const result: RemoteRunPollResult = { alive, rawStatus }
+        const currentPhase = rawStatus.split(':')[0] as RunPhase
+        if ((includeLog || isActive(currentPhase)) && (outPath || logPath)) {
+          let rawTail = ''
+          if (outPath && (await isAllowedLogPath(outPath))) {
+            rawTail = await readFileTail(outPath, 24_576).catch(() => '')
+          }
+          if (!rawTail && logPath && (await isAllowedLogPath(logPath))) {
+            rawTail = await readFileTail(logPath, 24_576).catch(() => '')
+          }
+          const formatted = formatLiveLog(rawTail)
+          if (formatted) result.liveLog = formatted
+        }
         if (rawStatus && rawStatus !== lastRaw) {
           const [word, ...rest] = rawStatus.split(':')
           const phase = word as RunPhase

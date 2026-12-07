@@ -32,8 +32,8 @@ import {
   summarizeCrashFile
 } from './platforms'
 import { createSimulator } from './platforms/ios'
-import { extractBuildErrors, logTail } from './platforms/ios-parse'
-import { followCommand, isAlive, stopProcessGroup, workDir } from './platforms/runner'
+import { extractBuildErrors, formatLiveLog, logTail } from './platforms/ios-parse'
+import { followCommand, isAlive, readFileTail, stopProcessGroup, workDir } from './platforms/runner'
 import { progressOf } from './progress'
 import './protocol'
 import { startBridgeServer, type BridgeServerHandle } from './remote/bridge-server'
@@ -349,6 +349,8 @@ export default function activate(orca: OrcaWorkerApi): void {
   function resolveRunKey(keyOrPath?: string): string | undefined {
     if (!keyOrPath) return focused ? keyOf(focused) : undefined
     if (runs.has(keyOrPath) || runWorkspaces.has(keyOrPath)) return keyOrPath
+    const prefixed = keyOrPath.startsWith('env:') ? keyOrPath : `env:${keyOrPath}`
+    if (runs.has(prefixed) || runWorkspaces.has(prefixed)) return prefixed
     for (const [k, ws] of runWorkspaces) {
       if (ws.path === keyOrPath) return k
     }
@@ -654,9 +656,27 @@ export default function activate(orca: OrcaWorkerApi): void {
   function saveRuns(): void {
     const entries = [...runs].flatMap(([key, run]) => {
       const workspace = runWorkspaces.get(key)
-      return workspace ? [{ path: key, run, workspace }] : []
+      if (!workspace) return []
+      const { liveLog: _liveLog, ...persisted } = run
+      return [{ path: key, run: persisted, workspace }]
     })
     saving = saving.then(() => orca.storage.set(RUNS_KEY, toJson(entries))).catch((e) => orca.log(`save runs: ${(e as Error).message}`))
+  }
+
+  function emitLiveLog(key: string, liveLog: string | undefined): void {
+    if (!liveLog) return
+    const cur = runs.get(key)
+    if (!cur || !isActive(cur.phase) || cur.liveLog === liveLog) return
+    runs.set(key, toJson({ ...cur, liveLog }))
+    orca.panels.post('run.log', { key, liveLog })
+  }
+
+  async function readLocalLiveLog(run: RunState): Promise<string | undefined> {
+    let raw = ''
+    if (run.outPath) raw = await readFileTail(run.outPath, 24_576).catch(() => '')
+    if (!raw && run.logPath) raw = await readFileTail(run.logPath, 24_576).catch(() => '')
+    const formatted = formatLiveLog(raw)
+    return formatted || undefined
   }
 
   async function hydrateRunIcon(key: string, workspace: WorkspaceInfo, platform?: Platform): Promise<void> {
@@ -773,6 +793,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       message: phase === 'crashed' ? undefined : detail,
       phaseStartedAt: now,
       finishedAt: finished ? now : undefined,
+      ...(isActive(phase) ? {} : { liveLog: undefined }),
       ...extra
     })
     if (phase === 'failed') {
@@ -803,12 +824,21 @@ export default function activate(orca: OrcaWorkerApi): void {
         }
         return
       }
-      if (!raw || raw === last) return
+      if (!raw || raw === last) {
+        if (isActive(run.phase)) {
+          emitLiveLog(key, await readLocalLiveLog(run))
+        }
+        return
+      }
       last = raw
       const [word, ...rest] = raw.split(':')
       const phase = word as RunPhase
       const detail = rest.join(':') || undefined
       let extra: Partial<RunState> = {}
+      if (isActive(phase)) {
+        const liveLog = await readLocalLiveLog(run)
+        if (liveLog) extra.liveLog = liveLog
+      }
       if (phase === 'failed' && run.logPath) extra = await failureDetails(run.logPath)
       if (phase === 'crashed' && detail) extra = await crashDetails(detail)
       await applyPhaseUpdate(workspace, run, raw, extra)
@@ -841,7 +871,9 @@ export default function activate(orca: OrcaWorkerApi): void {
             pid: run.pid,
             statusFile,
             logPath: run.logPath,
-            lastRaw: last
+            outPath: run.outPath,
+            lastRaw: last,
+            includeLog: isActive(run.phase)
           })
           consecutiveErrors = 0
         } catch (e) {
@@ -856,14 +888,19 @@ export default function activate(orca: OrcaWorkerApi): void {
         const raw = poll.rawStatus.trim()
         if (ticks % 3 === 0 && run.pid && !poll.alive && raw === last) {
           if (isActive(run.phase) || run.phase === 'running') {
-            setRun(key, { ...run, phase: 'stopped', finishedAt: Date.now() })
+            setRun(key, { ...run, phase: 'stopped', finishedAt: Date.now(), liveLog: undefined })
             await publish()
           }
           return
         }
-        if (!raw || raw === last) return
+        if (!raw || raw === last) {
+          if (isActive(run.phase) && poll.liveLog) emitLiveLog(key, poll.liveLog)
+          return
+        }
         last = raw
+        const nextPhase = raw.split(':')[0] as RunPhase
         const extra: Partial<RunState> = {}
+        if (isActive(nextPhase) && poll.liveLog) extra.liveLog = poll.liveLog
         if (poll.errors) extra.errors = poll.errors
         if (poll.logTail) extra.logTail = poll.logTail
         if (poll.crashPath) extra.crashPath = poll.crashPath

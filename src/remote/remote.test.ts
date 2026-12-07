@@ -114,13 +114,27 @@ test('BridgeServer enforces token on non-loopback and authenticates RPC end-to-e
     assert.ok(started.pid > 0)
     assert.ok(started.followCommand.includes(started.outFile))
 
+    await writeFile(started.outFile, '\x1b[1;36m▸ Building App (Debug)\x1b[0m\n[App] Compiling ContentView.swift\n')
+    await writeFile(started.statusFile, 'building\n')
+    const buildingPoll = await client.pollRun({
+      pid: started.pid,
+      statusFile: started.statusFile,
+      logPath: started.logFile,
+      outPath: started.outFile,
+      lastRaw: 'preparing',
+      includeLog: true
+    })
+    assert.equal(buildingPoll.rawStatus, 'building')
+    assert.equal(buildingPoll.liveLog, '▸ Building App (Debug)\n[App] Compiling ContentView.swift')
+
     await writeFile(started.logFile, '/src/App.swift:9:3: error: bad token\n** BUILD FAILED **\n')
     await writeFile(started.statusFile, 'failed:Build failed\n')
     const polled = await client.pollRun({
       pid: started.pid,
       statusFile: started.statusFile,
       logPath: started.logFile,
-      lastRaw: 'preparing'
+      outPath: started.outFile,
+      lastRaw: 'building'
     })
     assert.equal(polled.rawStatus, 'failed:Build failed')
     assert.deepEqual(polled.errors, ['App.swift:9:3: error: bad token', '** BUILD FAILED **'])
