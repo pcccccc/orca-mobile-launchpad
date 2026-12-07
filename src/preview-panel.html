@@ -246,12 +246,25 @@
     padding: 6px 6px 12px; border-radius: 14px;
     background: linear-gradient(180deg, #27272a 0%, #141416 100%);
   }
+  .frame.ipad {
+    padding: 8px; border-radius: 20px;
+  }
+  .frame.android {
+    padding: 6px; border-radius: 22px;
+  }
+  /* 1:1 iPhone Duo Closed bezel: flat straight left hinge spine + rounded right corners */
+  .frame.duo-closed {
+    border-radius: 7px 26px 26px 7px;
+  }
   .screen-clip {
     position: relative; border-radius: 18px; overflow: hidden; background: #000;
     display: flex; align-items: center; justify-content: center;
     box-shadow: 0 0 0 1px var(--dh-screen-outline);
   }
   .frame.tv .screen-clip { border-radius: 8px; }
+  .frame.ipad .screen-clip { border-radius: 12px; }
+  .frame.android .screen-clip { border-radius: 16px; }
+  .frame.duo-closed .screen-clip { border-radius: 3px 18px 18px 3px; }
 
   #screen { display: block; cursor: pointer; touch-action: none; }
   .frame.tv #screen { cursor: default; }
@@ -803,6 +816,7 @@ function updateHingeUI(angle) {
   const showCrease = Boolean(current && current.isFoldable && hingeAngle > 15 && hingeAngle < 165);
   foldCreaseEl.classList.toggle('show', showCrease);
   foldCreaseEl.classList.toggle('horizontal', canvasEl.height > canvasEl.width);
+  frameEl.classList.toggle('duo-closed', Boolean(current && current.isFoldable && hingeAngle <= 15));
 }
 
 function applyState(s) {
@@ -829,13 +843,14 @@ function applyState(s) {
   const isTv = s.osFamily === 'tvos';
   const isAndroid = s.platform === 'android';
   const isDuo = Boolean(s.isFoldable);
+  const isIpad = !isTv && (/\bipad\b/i.test(s.deviceName || '') || (isAndroid && /\btablet\b|\bpad\b/i.test(s.deviceName || '')));
 
   titleEl.textContent = s.deviceName || 'Simulator';
   subEl.textContent = s.mode === 'mjpeg' ? (s.host || 'local') : 'Snapshot · ' + (s.host || 'local');
   dot.className = s.mode === 'mjpeg' ? 'dot live' : 'dot poll';
   emptyEl.style.display = 'none';
   bezelWrapEl.classList.add('visible');
-  frameEl.className = isTv ? 'frame tv' : 'frame';
+  frameEl.className = isTv ? 'frame tv' : isIpad ? 'frame ipad' : isAndroid ? 'frame android' : 'frame';
   hubBarEl.classList.add('visible');
 
   pillEnvEl.classList.remove('hidden');

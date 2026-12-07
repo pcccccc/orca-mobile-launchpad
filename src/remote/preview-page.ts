@@ -29,6 +29,10 @@ export function renderPreviewHtml(opts: PreviewPageOptions): string {
   const isAndroid = opts.platform === 'android'
   const isTv = opts.osFamily === 'tvos'
   const isFoldable = !isAndroid && !isTv && /\bduo\b|\bfold\b/i.test(opts.name)
+  const isTablet = !isTv && (/\bipad\b/i.test(opts.name) || (isAndroid && /\btablet\b|\bpad\b/i.test(opts.name)))
+  const framePad = isTv ? '6px 6px 12px' : isAndroid && !isTablet ? '6px' : '8px'
+  const frameRad = isTv ? '14px' : isTablet ? '20px' : isAndroid ? '22px' : '26px'
+  const clipRad = isTv ? '8px' : isTablet ? '12px' : isAndroid ? '16px' : '18px'
   const basePath = `/preview/${encodeURIComponent(opts.ticket)}`
   const configJson = JSON.stringify({
     basePath,
@@ -150,15 +154,17 @@ export function renderPreviewHtml(opts: PreviewPageOptions): string {
   .bezel-wrap { flex: 1; min-height: 0; width: 100%; display: flex; align-items: center; justify-content: center; position: relative; }
   .frame {
     position: relative; display: flex; align-items: center; justify-content: center;
-    padding: ${isTv ? '6px 6px 12px' : '8px'}; border-radius: ${isTv ? '14px' : '26px'};
+    padding: ${framePad}; border-radius: ${frameRad};
     background: ${isTv ? 'linear-gradient(180deg, #27272a 0%, #141416 100%)' : 'var(--dh-bezel-bg)'};
     box-shadow: 0 0 0 1px rgba(255,255,255,0.12), inset 0 1px 0 rgba(255,255,255,0.12), var(--dh-bezel-shadow);
     flex-shrink: 0;
   }
+  .frame.duo-closed { border-radius: 7px 26px 26px 7px; }
   .screen-clip {
-    position: relative; border-radius: ${isTv ? '8px' : '18px'}; overflow: hidden; background: #000;
+    position: relative; border-radius: ${clipRad}; overflow: hidden; background: #000;
     display: flex; align-items: center; justify-content: center; box-shadow: 0 0 0 1px var(--dh-screen-outline);
   }
+  .frame.duo-closed .screen-clip { border-radius: 3px 18px 18px 3px; }
   #screen { display: block; cursor: ${isTv ? 'default' : 'pointer'}; touch-action: none; -webkit-user-drag: none; }
   #fold-crease {
     position: absolute; pointer-events: none; opacity: 0; transition: opacity 220ms ease;
@@ -611,6 +617,7 @@ function updateHingeUI(deg) {
     b.classList.toggle('pose-active', (p === 0 && hingeAngle <= 15) || (p === 120 && hingeAngle > 15 && hingeAngle < 165) || (p === 180 && hingeAngle >= 165));
   }
   foldCreaseEl.classList.toggle('show', Boolean(CFG.isFoldable && hingeAngle > 15 && hingeAngle < 165));
+  document.getElementById('frame').classList.toggle('duo-closed', Boolean(CFG.isFoldable && hingeAngle <= 15));
 }
 for (const b of duoPoseBtns) {
   b.addEventListener('click', async () => {

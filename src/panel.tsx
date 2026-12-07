@@ -12,6 +12,7 @@ import {
   Heading,
   IconButton,
   Input,
+  KeyValue,
   Link,
   List,
   ListItem,
@@ -406,7 +407,8 @@ function LaunchCard({ s }: { s: LaunchpadState }) {
           {canPreview ? (
             <Button
               size="sm"
-              variant="outline"
+              variant={run.phase === 'running' ? 'solid' : 'outline'}
+              tone={run.phase === 'running' ? 'accent' : 'neutral'}
               icon="open-external"
               tooltip={
                 s.workspace?.environment
@@ -553,7 +555,18 @@ function OtherRunCard({ other, canNavigate }: { other: OtherRun; canNavigate: bo
       })
   )
   const runKey = workspace.environment ? `${workspace.environment.id}:${workspace.path}` : workspace.path
-  const metaParts = [workspace.branch || workspace.name, run.destinationName].filter(Boolean)
+  const platformLabel = run.platform
+    ? run.platform === 'ios'
+      ? run.destinationOsFamily === 'tvos'
+        ? 'tvOS'
+        : 'iOS'
+      : 'Android'
+    : null
+  const details = [
+    ...(run.destinationName ? [{ label: 'Device', value: run.destinationName }] : []),
+    { label: 'Worktree', value: workspace.branch || workspace.name, code: true },
+    ...(workspace.environment ? [{ label: 'Host', value: workspace.environment.name, code: true }] : [])
+  ]
   return (
     <Box
       border={run.phase === 'failed' || run.phase === 'crashed' ? 'danger' : true}
@@ -562,25 +575,29 @@ function OtherRunCard({ other, canNavigate }: { other: OtherRun; canNavigate: bo
       padding="md"
       gap="sm"
     >
-      <Row justify="between" align="center" gap="xs">
+      <Row justify="between" align="center" gap="sm">
         <Row gap="xs" align="center">
-          <Text weight="semibold" truncate>
-            {run.scheme ?? workspace.name}
-          </Text>
-          {run.platform ? (
+          <Heading level={2}>{run.scheme ?? workspace.name}</Heading>
+          {platformLabel ? (
             <Text muted size="xs">
-              {run.platform === 'ios' ? (run.destinationOsFamily === 'tvos' ? 'tvOS' : 'iOS') : 'Android'}
+              {platformLabel}
             </Text>
           ) : null}
-          {workspace.environment ? (
-            <Badge tone="neutral">{workspace.environment.name}</Badge>
-          ) : null}
         </Row>
-        <Badge tone={phase.tone}>{phase.label}</Badge>
+        <Row gap="xs" align="center">
+          {run.phase === 'running' && run.startedAt ? (
+            <Text muted size="xs">
+              <RelativeTime at={run.startedAt} format="duration" />
+            </Text>
+          ) : null}
+          <Badge tone={phase.tone}>{phase.label}</Badge>
+        </Row>
       </Row>
-      <Text muted size="xs" truncate>
-        {metaParts.join(' · ')}
-      </Text>
+
+      <Box background="muted" radius="md" paddingX="md" paddingY="sm">
+        <KeyValue items={details} />
+      </Box>
+
       {active ? (
         <Stack gap="xs">
           <Progress label={`${run.scheme} ${phase.label}`} labelHidden value={progress} />
@@ -594,23 +611,14 @@ function OtherRunCard({ other, canNavigate }: { other: OtherRun; canNavigate: bo
           {run.phase === 'crashed' ? run.crashTitle ?? 'Crashed' : run.errors?.[0] ?? run.message ?? 'Build failed'}
         </Text>
       ) : null}
-      <Separator />
+
       <Row justify="between" align="center" gap="xs" wrap>
-        <Row gap="xs" align="center">
-          {canNavigate ? (
-            <Button size="sm" variant="outline" icon="branch" onPress={() => show(false)}>
-              Go to worktree
-            </Button>
-          ) : null}
-          {canNavigate && run.terminalId ? (
-            <Button size="sm" variant="outline" icon="terminal" onPress={() => show(true)}>
-              Terminal
-            </Button>
-          ) : null}
+        <Row gap="xs" align="center" wrap>
           {canPreviewOther ? (
             <Button
               size="sm"
-              variant="outline"
+              variant="solid"
+              tone="accent"
               icon="open-external"
               disabled={read(busy) !== null}
               onPress={() => openPreviewFor(run.destinationUdid, runKey)}
@@ -618,11 +626,21 @@ function OtherRunCard({ other, canNavigate }: { other: OtherRun; canNavigate: bo
               Preview
             </Button>
           ) : null}
+          {canNavigate && run.terminalId ? (
+            <Button size="sm" variant="outline" icon="terminal" onPress={() => show(true)}>
+              Terminal
+            </Button>
+          ) : null}
+          {canNavigate ? (
+            <Button size="sm" variant="ghost" icon="branch" onPress={() => show(false)}>
+              Go to worktree
+            </Button>
+          ) : null}
         </Row>
         {live ? (
           <Button
             size="sm"
-            variant="outline"
+            variant="ghost"
             tone="danger"
             icon="stop"
             onPress={() =>
@@ -976,6 +994,18 @@ export default function Panel() {
     )
   }
   if (s.projects.length === 0) {
+    if (s.otherRuns.length > 0) {
+      return (
+        <Stack gap="md">
+          <OtherRuns s={s} />
+          <Callout tone="neutral" icon="info" title="No mobile app here">
+            <Text size="xs" muted>
+              {`No Xcode project or Gradle build found in ${s.workspace.name}.`}
+            </Text>
+          </Callout>
+        </Stack>
+      )
+    }
     return (
       <Stack gap="md">
         <EmptyState
@@ -983,8 +1013,6 @@ export default function Panel() {
           title="No mobile app here"
           description={`No Xcode project or Gradle build found in ${s.workspace.name}.`}
         />
-        {s.otherRuns.length > 0 ? <Separator /> : null}
-        <OtherRuns s={s} />
       </Stack>
     )
   }
