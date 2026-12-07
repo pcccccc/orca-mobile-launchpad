@@ -314,10 +314,12 @@ async function pumpLoop() {
         lastSeq = frame.seq;
         // Overlap GPU decode of frame N with IPC fetch of frame N+1, while keeping draw order strict.
         await pendingDraw;
-        pendingDraw = drawBase64Frame(frame.b64, frame.mime).then(() => {
-          dot.className = frame.mode === 'mjpeg' ? 'dot live' : 'dot poll';
-          updateFpsLabel(frame.mode);
-        });
+        pendingDraw = drawBase64Frame(frame.b64, frame.mime)
+          .then(() => {
+            dot.className = frame.mode === 'mjpeg' ? 'dot live' : 'dot poll';
+            updateFpsLabel(frame.mode);
+          })
+          .catch(() => undefined);
       } else if (frame && frame.error) {
         await pendingDraw;
         dot.className = 'dot err';
