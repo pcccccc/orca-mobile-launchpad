@@ -264,6 +264,37 @@ export async function attachEmulator(options: {
   }
 }
 
+let cachedSelfPluginKey: string | undefined
+
+/** Opens one of Mobile Launchpad's own sidebar panels (e.g. `preview`) inside the local Orca window. */
+export async function openPluginPanel(panelId: string): Promise<{ opened: boolean; message?: string }> {
+  if (process.env.MOBILE_LAUNCHPAD_DISABLE_ORCA_CLI === '1') {
+    return { opened: true }
+  }
+  try {
+    if (!cachedSelfPluginKey) {
+      const res = await runOrcaJson<{
+        plugins?: { pluginKey?: string; name?: string; status?: string; panels?: { id?: string }[] }[]
+      }>(['plugin', 'list'], 10_000)
+      const hit =
+        res?.plugins?.find(
+          (p) => p.status === 'running' && p.panels?.some((panel) => panel.id === panelId) && p.name === 'Mobile Launchpad'
+        ) ??
+        res?.plugins?.find(
+          (p) => p.panels?.some((panel) => panel.id === panelId) && p.pluginKey?.endsWith('.mobile-launchpad')
+        )
+      cachedSelfPluginKey = hit?.pluginKey
+    }
+    if (!cachedSelfPluginKey) {
+      return { opened: false, message: 'Could not determine Mobile Launchpad plugin key' }
+    }
+    await runOrcaJson(['plugin', 'open', cachedSelfPluginKey, '--panel', panelId], 10_000)
+    return { opened: true }
+  } catch (e) {
+    return { opened: false, message: (e as Error).message }
+  }
+}
+
 /** Opens (or reuses and focuses) an embedded Orca browser tab in the target worktree — used to
  *  display the live interactive remote simulator preview split beside the terminal. */
 export async function openBrowserTab(options: {

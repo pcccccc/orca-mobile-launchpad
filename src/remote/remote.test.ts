@@ -5,6 +5,7 @@ import { assert, test } from 'orca/testing'
 import { BridgeClient } from './bridge-client'
 import { startBridgeServer } from './bridge-server'
 import { RemoteManager } from './manager'
+import { PreviewStreamPump } from './preview-pump'
 import {
   DEFAULT_BRIDGE_PORT,
   RemoteAuthError,
@@ -167,6 +168,25 @@ test('BridgeServer enforces token on non-loopback and authenticates RPC end-to-e
         body: JSON.stringify({ action: 'button', name: 'evil;rm -rf /' })
       })
       assert.equal(badBtn.status, 400)
+
+      // PreviewStreamPump tracks target state and forwards input cleanly.
+      const pump = new PreviewStreamPump()
+      const state = pump.setTarget({
+        previewUrl: prep.previewUrl,
+        hasMjpeg: false,
+        deviceName: 'iPhone Duo',
+        host: '10.55.0.2',
+        platform: 'ios',
+        udid: 'DUO-1',
+        workspaceId: 'ws-remote'
+      })
+      assert.equal(state.active, true)
+      assert.equal(state.deviceName, 'iPhone Duo')
+      const pumpTap = await pump.sendInput({ action: 'tap', x: 0.4, y: 0.6 })
+      assert.equal(pumpTap.ok, true)
+      const pumpBad = await pump.sendInput({ action: 'button', name: 'bad' })
+      assert.equal(pumpBad.ok, false)
+      pump.close()
     } finally {
       if (prevDisableCli === undefined) delete process.env.MOBILE_LAUNCHPAD_DISABLE_ORCA_CLI
       else process.env.MOBILE_LAUNCHPAD_DISABLE_ORCA_CLI = prevDisableCli

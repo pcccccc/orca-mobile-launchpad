@@ -1,0 +1,439 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Device Preview</title>
+<style>
+  :root {
+    --p-bg: var(--orca-bg, #111318);
+    --p-surface: var(--orca-surface, #181b22);
+    --p-hover: var(--orca-surface-hover, #232834);
+    --p-border: var(--orca-border, rgba(128,136,152,0.22));
+    --p-text: var(--orca-fg, #eef1f6);
+    --p-muted: var(--orca-fg-muted, #8b94a5);
+    --p-accent: var(--orca-accent, #3b82f6);
+    --p-ok: #22c55e;
+    --p-warn: #f59e0b;
+    --p-err: #ef4444;
+  }
+  html.light {
+    --p-bg: var(--orca-bg, #f6f7f9);
+    --p-surface: var(--orca-surface, #ffffff);
+    --p-hover: var(--orca-surface-hover, #eceff4);
+    --p-border: var(--orca-border, rgba(15,23,42,0.12));
+    --p-text: var(--orca-fg, #0f172a);
+    --p-muted: var(--orca-fg-muted, #64748b);
+  }
+  * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+  html, body {
+    margin: 0; padding: 0; height: 100%; width: 100%;
+    background: var(--p-bg); color: var(--p-text);
+    font: 12px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+    overflow: hidden;
+  }
+  body { display: flex; flex-direction: column; }
+  header {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    padding: 7px 10px; border-bottom: 1px solid var(--p-border); background: var(--p-surface);
+    flex-shrink: 0;
+  }
+  .meta-wrap { display: flex; align-items: center; gap: 7px; min-width: 0; }
+  .dot {
+    width: 7px; height: 7px; border-radius: 50%; background: var(--p-muted); flex-shrink: 0;
+  }
+  .dot.live { background: var(--p-ok); box-shadow: 0 0 6px rgba(34,197,94,0.6); }
+  .dot.poll { background: var(--p-warn); }
+  .dot.err { background: var(--p-err); }
+  .name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sub { color: var(--p-muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+  .stage {
+    flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center;
+    padding: 10px; position: relative; overflow: hidden;
+  }
+  .empty {
+    text-align: center; max-width: 260px; display: flex; flex-direction: column;
+    align-items: center; gap: 10px; color: var(--p-muted);
+  }
+  .empty h3 { margin: 0; color: var(--p-text); font-size: 13px; }
+  .empty p { margin: 0; font-size: 12px; }
+  .frame {
+    position: relative; max-width: 100%; max-height: 100%;
+    display: none; align-items: center; justify-content: center;
+    border-radius: 18px; overflow: hidden; background: #000;
+    box-shadow: 0 12px 34px rgba(0,0,0,0.45), 0 0 0 1px var(--p-border);
+  }
+  .frame.visible { display: flex; }
+  .frame.tv { border-radius: 10px; }
+  #screen {
+    display: block; max-width: 100%; max-height: calc(100vh - 106px);
+    width: auto; height: auto; object-fit: contain;
+    cursor: pointer; touch-action: none; -webkit-user-drag: none;
+  }
+  .ripple {
+    position: absolute; width: 26px; height: 26px; border-radius: 50%;
+    border: 2px solid rgba(59,130,246,0.95); background: rgba(59,130,246,0.28);
+    transform: translate(-50%, -50%) scale(0.35); opacity: 1; pointer-events: none;
+    transition: transform 240ms ease-out, opacity 240ms ease-out;
+  }
+  .ripple.go { transform: translate(-50%, -50%) scale(1.4); opacity: 0; }
+  .banner {
+    display: none; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 6px 10px; background: rgba(245,158,11,0.14);
+    border-bottom: 1px solid rgba(245,158,11,0.35); color: var(--p-text); font-size: 11px;
+    flex-shrink: 0;
+  }
+  .banner.show { display: flex; }
+  footer {
+    display: none; align-items: center; justify-content: center; flex-wrap: wrap; gap: 5px;
+    padding: 7px 8px; border-top: 1px solid var(--p-border); background: var(--p-surface);
+    flex-shrink: 0;
+  }
+  footer.visible { display: flex; }
+  button {
+    appearance: none; border: 1px solid var(--p-border); background: transparent; color: var(--p-text);
+    padding: 4px 8px; border-radius: 6px; font: inherit; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 4px; white-space: nowrap;
+  }
+  button:hover { background: var(--p-hover); }
+  button:active { transform: scale(0.97); }
+  button.primary { background: var(--p-accent); border-color: var(--p-accent); color: #fff; }
+  button.warn { border-color: var(--p-warn); color: var(--p-warn); }
+  .type-form { display: inline-flex; align-items: center; gap: 4px; }
+  .type-form input {
+    background: var(--p-bg); color: var(--p-text); border: 1px solid var(--p-border);
+    border-radius: 6px; padding: 4px 7px; font: inherit; width: 108px;
+    user-select: text; -webkit-user-select: text;
+  }
+  .type-form input:focus { outline: 1px solid var(--p-accent); border-color: var(--p-accent); }
+  .toast {
+    position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%);
+    background: rgba(14,16,20,0.88); border: 1px solid rgba(255,255,255,0.14);
+    color: #eef1f6; padding: 4px 10px; border-radius: 999px; font-size: 11px;
+    pointer-events: none; opacity: 0; transition: opacity 160ms; max-width: 90%;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+  <header>
+    <div class="meta-wrap">
+      <span id="dot" class="dot"></span>
+      <div style="min-width:0">
+        <div id="title" class="name">Device Preview</div>
+        <div id="sub" class="sub">Ready</div>
+      </div>
+    </div>
+    <div class="actions">
+      <button id="btn-pop" style="display:none" title="Open in external browser">Pop out</button>
+      <button id="btn-refresh" title="Reconnect preview">Reload</button>
+    </div>
+  </header>
+
+  <div id="blocked-banner" class="banner">
+    <span>Touch blocked by Xcode Device Hub</span>
+    <button id="btn-unblock" class="warn">Unlock Touch</button>
+  </div>
+
+  <main class="stage">
+    <div id="empty" class="empty">
+      <h3 id="empty-title">No active preview</h3>
+      <p id="empty-desc">Click Connect to stream the active worktree's simulator or Android device right inside Orca.</p>
+      <button id="btn-connect" class="primary">Connect Preview</button>
+    </div>
+    <div id="frame" class="frame">
+      <img id="screen" alt="Live device screen" draggable="false" />
+    </div>
+    <div id="toast" class="toast"></div>
+  </main>
+
+  <footer id="controls">
+    <button data-btn="home">Home</button>
+    <button id="btn-aux" data-btn="app_switcher">Switcher</button>
+    <button id="btn-recents" data-btn="recents" style="display:none">Recents</button>
+    <button id="btn-rotate">Rotate</button>
+    <form class="type-form" id="type-form">
+      <input id="type-input" type="text" placeholder="Type text…" autocomplete="off" />
+      <button type="submit">Send</button>
+    </form>
+  </footer>
+
+<script>
+const dot = document.getElementById('dot');
+const titleEl = document.getElementById('title');
+const subEl = document.getElementById('sub');
+const emptyEl = document.getElementById('empty');
+const emptyTitleEl = document.getElementById('empty-title');
+const emptyDescEl = document.getElementById('empty-desc');
+const frameEl = document.getElementById('frame');
+const screenEl = document.getElementById('screen');
+const controlsEl = document.getElementById('controls');
+const blockedBanner = document.getElementById('blocked-banner');
+const btnPop = document.getElementById('btn-pop');
+const btnAux = document.getElementById('btn-aux');
+const btnRecents = document.getElementById('btn-recents');
+const btnRotate = document.getElementById('btn-rotate');
+const toastEl = document.getElementById('toast');
+
+let current = null;
+let running = false;
+let lastSeq = 0;
+let landscape = false;
+let toastTimer = null;
+
+function toast(msg) {
+  toastEl.textContent = msg;
+  toastEl.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2200);
+}
+
+function applyState(s) {
+  current = s;
+  if (!s || !s.active) {
+    dot.className = 'dot';
+    titleEl.textContent = 'Device Preview';
+    subEl.textContent = s && s.error ? s.error : 'Idle';
+    emptyEl.style.display = 'flex';
+    emptyTitleEl.textContent = s && s.error ? 'Preview unavailable' : 'No active preview';
+    emptyDescEl.textContent = (s && s.error) || "Select a simulator or Android device in Mobile Launchpad, or click Connect below.";
+    frameEl.className = 'frame';
+    controlsEl.className = '';
+    btnPop.style.display = 'none';
+    blockedBanner.classList.remove('show');
+    return;
+  }
+  titleEl.textContent = s.deviceName || 'Simulator';
+  subEl.textContent = (s.mode === 'mjpeg' ? 'Live' : 'Snapshot') + ' · ' + (s.host || 'local');
+  dot.className = s.mode === 'mjpeg' ? 'dot live' : 'dot poll';
+  emptyEl.style.display = 'none';
+  frameEl.className = s.osFamily === 'tvos' ? 'frame visible tv' : 'frame visible';
+  controlsEl.className = 'visible';
+  btnPop.style.display = s.previewUrl && window.orca.shell ? 'inline-flex' : 'none';
+  if (s.platform === 'android') {
+    btnAux.textContent = 'Back';
+    btnAux.setAttribute('data-btn', 'back');
+    btnRecents.style.display = 'inline-flex';
+  } else {
+    btnAux.textContent = 'Switcher';
+    btnAux.setAttribute('data-btn', 'app_switcher');
+    btnRecents.style.display = 'none';
+  }
+  btnRotate.style.display = s.osFamily === 'tvos' ? 'none' : 'inline-flex';
+}
+
+async function fetchFullFrame(afterSeq) {
+  const first = await window.orca.plugin.request('preview.frame', { afterSeq }, { timeoutMs: 8000 });
+  if (!first || !first.ok || !first.seq) return first;
+  let b64 = first.chunk || '';
+  let offset = b64.length;
+  while (first.totalLength && offset < first.totalLength) {
+    const part = await window.orca.plugin.request(
+      'preview.frame',
+      { seq: first.seq, offset },
+      { timeoutMs: 5000 }
+    );
+    if (!part || !part.ok || !part.chunk) break;
+    b64 += part.chunk;
+    offset = b64.length;
+  }
+  return { ok: true, seq: first.seq, mime: first.mime || 'image/jpeg', mode: first.mode, b64 };
+}
+
+async function pumpLoop() {
+  if (running) return;
+  running = true;
+  while (running) {
+    if (document.visibilityState === 'hidden' || !current || !current.active) {
+      await new Promise((r) => setTimeout(r, 350));
+      continue;
+    }
+    try {
+      const frame = await fetchFullFrame(lastSeq);
+      if (frame && frame.ok && frame.b64) {
+        lastSeq = frame.seq;
+        screenEl.src = 'data:' + frame.mime + ';base64,' + frame.b64;
+        dot.className = frame.mode === 'mjpeg' ? 'dot live' : 'dot poll';
+        if (current) {
+          subEl.textContent = (frame.mode === 'mjpeg' ? 'Live' : 'Snapshot') + ' · ' + (current.host || 'local');
+        }
+      } else if (frame && frame.error) {
+        dot.className = 'dot err';
+        subEl.textContent = frame.error;
+        await new Promise((r) => setTimeout(r, 900));
+      } else {
+        await new Promise((r) => setTimeout(r, 120));
+      }
+    } catch (e) {
+      dot.className = 'dot err';
+      await new Promise((r) => setTimeout(r, 900));
+    }
+  }
+}
+
+async function refreshState(forceAttach) {
+  try {
+    if (forceAttach) {
+      subEl.textContent = 'Connecting…';
+      await window.orca.plugin.request('preview.open', {}, { timeoutMs: 45000 });
+    }
+    const s = await window.orca.plugin.request('preview.state', undefined, { timeoutMs: 15000 });
+    lastSeq = 0;
+    applyState(s);
+    if (s && s.active) void pumpLoop();
+  } catch (e) {
+    applyState({ active: false, error: e.message || 'Failed to connect' });
+  }
+}
+
+async function sendInput(payload) {
+  try {
+    const res = await window.orca.plugin.request('preview.input', payload, { timeoutMs: 15000 });
+    if (!res || !res.ok) {
+      if (res && res.code === 'emulator_input_blocked') {
+        blockedBanner.classList.add('show');
+        toast('Touch blocked by Xcode Device Hub — click Unlock Touch');
+      } else {
+        toast((res && res.error) || 'Input failed');
+      }
+      return false;
+    }
+    if (payload.action === 'unblock') {
+      blockedBanner.classList.remove('show');
+      toast('Touch unlocked!');
+      lastSeq = 0;
+    }
+    return true;
+  } catch (e) {
+    toast(e.message || 'Input error');
+    return false;
+  }
+}
+
+function normCoords(ev) {
+  const r = screenEl.getBoundingClientRect();
+  if (!r.width || !r.height) return null;
+  const x = Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width));
+  const y = Math.max(0, Math.min(1, (ev.clientY - r.top) / r.height));
+  return { x: Number(x.toFixed(4)), y: Number(y.toFixed(4)), px: ev.clientX - r.left, py: ev.clientY - r.top };
+}
+
+function showRipple(px, py) {
+  const el = document.createElement('div');
+  el.className = 'ripple';
+  el.style.left = px + 'px';
+  el.style.top = py + 'px';
+  frameEl.appendChild(el);
+  requestAnimationFrame(() => el.classList.add('go'));
+  setTimeout(() => el.remove(), 260);
+}
+
+let drag = null;
+screenEl.addEventListener('pointerdown', (ev) => {
+  if (ev.button !== 0) return;
+  const pt = normCoords(ev);
+  if (!pt) return;
+  screenEl.setPointerCapture(ev.pointerId);
+  drag = { startX: ev.clientX, startY: ev.clientY, points: [{ x: pt.x, y: pt.y }], lastPx: pt.px, lastPy: pt.py };
+});
+
+screenEl.addEventListener('pointermove', (ev) => {
+  if (!drag) return;
+  const pt = normCoords(ev);
+  if (!pt) return;
+  const last = drag.points[drag.points.length - 1];
+  if (Math.hypot(pt.x - last.x, pt.y - last.y) >= 0.015 && drag.points.length < 24) {
+    drag.points.push({ x: pt.x, y: pt.y });
+  }
+  drag.lastPx = pt.px;
+  drag.lastPy = pt.py;
+});
+
+function finishDrag(ev) {
+  if (!drag) return;
+  const st = drag;
+  drag = null;
+  const pt = normCoords(ev);
+  const dist = Math.hypot(ev.clientX - st.startX, ev.clientY - st.startY);
+  if (dist < 10 || st.points.length < 2) {
+    const p = pt || { x: st.points[0].x, y: st.points[0].y, px: st.lastPx, py: st.lastPy };
+    showRipple(p.px, p.py);
+    void sendInput({ action: 'tap', x: p.x, y: p.y });
+  } else {
+    if (pt) st.points.push({ x: pt.x, y: pt.y });
+    void sendInput({ action: 'gesture', points: st.points });
+  }
+}
+screenEl.addEventListener('pointerup', finishDrag);
+screenEl.addEventListener('pointercancel', () => { drag = null; });
+
+let wheelLock = false;
+screenEl.addEventListener('wheel', (ev) => {
+  ev.preventDefault();
+  if (wheelLock) return;
+  const pt = normCoords(ev);
+  if (!pt) return;
+  wheelLock = true;
+  const dy = ev.deltaY > 0 ? -0.25 : 0.25;
+  const y2 = Math.max(0.05, Math.min(0.95, pt.y + dy));
+  void sendInput({ action: 'gesture', points: [{ x: pt.x, y: pt.y }, { x: pt.x, y: Number(y2.toFixed(4)) }] })
+    .finally(() => setTimeout(() => { wheelLock = false; }, 160));
+}, { passive: false });
+
+for (const btn of document.querySelectorAll('[data-btn]')) {
+  btn.addEventListener('click', () => {
+    const name = btn.getAttribute('data-btn');
+    toast(name);
+    void sendInput({ action: 'button', name });
+  });
+}
+
+btnRotate.addEventListener('click', () => {
+  landscape = !landscape;
+  const orientation = landscape ? 'landscape_left' : 'portrait';
+  toast('Rotate: ' + orientation);
+  void sendInput({ action: 'rotate', orientation });
+});
+
+document.getElementById('type-form').addEventListener('submit', (ev) => {
+  ev.preventDefault();
+  const input = document.getElementById('type-input');
+  const text = input.value;
+  if (!text) return;
+  input.value = '';
+  toast('Sent text');
+  void sendInput({ action: 'type', text });
+});
+
+document.getElementById('btn-unblock').addEventListener('click', () => {
+  toast('Unlocking touch input…');
+  void sendInput({ action: 'unblock' });
+});
+
+document.getElementById('btn-refresh').addEventListener('click', () => void refreshState(true));
+document.getElementById('btn-connect').addEventListener('click', () => void refreshState(true));
+btnPop.addEventListener('click', () => {
+  if (current && current.previewUrl && window.orca.shell) {
+    void window.orca.shell.openExternal(current.previewUrl);
+  }
+});
+
+window.orca.plugin.on('preview.changed', (s) => {
+  lastSeq = 0;
+  applyState(s);
+  if (s && s.active) void pumpLoop();
+});
+
+window.orca.on('theme', ({ colorScheme }) => {
+  document.documentElement.classList.toggle('light', colorScheme === 'light');
+  document.documentElement.classList.toggle('dark', colorScheme !== 'light');
+});
+
+void refreshState(false).then(() => {
+  if (!current || !current.active) void refreshState(true);
+});
+</script>
+</body>
+</html>

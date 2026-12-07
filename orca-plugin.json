@@ -19,6 +19,13 @@
         "icon": "rocket",
         "entry": "src/panel.tsx",
         "ui": "components"
+      },
+      {
+        "id": "preview",
+        "title": "Device Preview",
+        "icon": "layers",
+        "entry": "src/preview-panel.html",
+        "ui": "html"
       }
     ],
     "commands": [

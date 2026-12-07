@@ -135,6 +135,7 @@ export function renderPreviewHtml(opts: PreviewPageOptions): string {
       <span class="meta" id="mode">${opts.hasMjpeg ? 'Live MJPEG' : 'Snapshot'} · ${escapeHtml(opts.host)}</span>
     </div>
     <div style="display:flex;gap:6px">
+      <button id="btn-unblock" style="display:none;border-color:var(--warn);color:var(--warn)" title="Unlock touch input blocked by Xcode Device Hub">Unlock Touch</button>
       <button id="btn-snap" title="Download PNG screenshot">Screenshot</button>
       <button id="btn-reconnect" title="Reconnect stream">Reconnect</button>
     </div>
@@ -218,10 +219,25 @@ async function sendInput(payload) {
     });
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
-      toast(data.error || ('Input failed (' + res.status + ')'));
+      if (data.code === 'emulator_input_blocked') {
+        const btn = document.getElementById('btn-unblock');
+        if (btn) btn.style.display = 'inline-flex';
+        toast('Touch blocked by Xcode Device Hub — click Unlock Touch');
+      } else {
+        toast(data.error || ('Input failed (' + res.status + ')'));
+      }
+      return false;
     }
+    if (payload.action === 'unblock') {
+      const btn = document.getElementById('btn-unblock');
+      if (btn) btn.style.display = 'none';
+      toast('Touch unlocked — reconnecting…');
+      setTimeout(startStream, 600);
+    }
+    return true;
   } catch (e) {
     toast('Connection lost');
+    return false;
   }
 }
 
@@ -321,6 +337,11 @@ document.getElementById('type-form').addEventListener('submit', (ev) => {
   input.value = '';
   toast('Sent text');
   void sendInput({ action: 'type', text });
+});
+
+document.getElementById('btn-unblock').addEventListener('click', () => {
+  toast('Unlocking touch input…');
+  void sendInput({ action: 'unblock' });
 });
 
 document.getElementById('btn-reconnect').addEventListener('click', () => {

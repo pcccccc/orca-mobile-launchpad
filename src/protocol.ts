@@ -1,5 +1,6 @@
 // The panel <-> worker contract, declared once: src/panel.tsx and src/worker.ts both read it.
 import type { AppleOsFamily, Device, LaunchpadState, WorkspaceConfig } from './types'
+import type { PreviewFrameResponse, PreviewPanelState } from './remote/preview-pump'
 
 export {}
 
@@ -24,8 +25,17 @@ declare module 'orca' {
     'worktree.show': { input: { path: string; key?: string; terminal?: boolean }; output: { shown: boolean } }
     /** Opens the last run's build log or crash report in Console (downloads remote logs first). */
     'log.open': { input: { kind: 'build' | 'crash' }; output: { opened: boolean } }
-    /** Attaches the current (or requested) simulator/emulator/Android device to Orca's live preview. */
+    /** Attaches the current (or requested) simulator/emulator/Android device and opens the live preview panel. */
     'preview.open': { input: { udid?: string }; output: { attached: boolean; previewUrl?: string; message?: string } }
+    /** Current Device Preview panel state (active device, host, mode). */
+    'preview.state': { output: PreviewPanelState }
+    /** Fetches the latest live frame (chunked safely for IPC) for the Device Preview panel. */
+    'preview.frame': { input: { afterSeq?: number; seq?: number; offset?: number }; output: PreviewFrameResponse }
+    /** Sends interactive touch/swipe/type/button/rotate/unblock input from the Device Preview panel. */
+    'preview.input': {
+      input: Record<string, unknown>
+      output: { ok: boolean; code?: string; error?: string }
+    }
     /** Saves remote connection settings (Bridge token / URL / SSH target) and retries connecting. */
     'remote.configure': {
       input: {
@@ -48,5 +58,7 @@ declare module 'orca' {
   interface PluginPanelEvents {
     /** Posted after the focused workspace, its config or its run changes. */
     'state.changed': LaunchpadState
+    /** Posted when the active Device Preview session changes. */
+    'preview.changed': PreviewPanelState
   }
 }

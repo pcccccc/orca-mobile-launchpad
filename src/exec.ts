@@ -21,7 +21,8 @@ export function exec(
       (error, stdout, stderr) => {
         if (error) {
           const detail = (stderr || stdout || '').trim().split('\n').slice(-3).join(' ')
-          reject(new Error(detail ? `${file} ${args[0] ?? ''}: ${detail}` : error.message))
+          const err = new Error(detail ? `${file} ${args[0] ?? ''}: ${detail}` : error.message)
+          reject(Object.assign(err, { stdout, stderr }))
           return
         }
         resolve({ stdout, stderr })

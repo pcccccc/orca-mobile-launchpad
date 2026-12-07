@@ -248,14 +248,59 @@ async function captureFramePng(session: PreviewSession): Promise<Buffer> {
 const ALLOWED_BUTTONS = new Set(['home', 'side_button', 'app_switcher', 'swipe_home', 'lock', 'back', 'recents', 'power', 'volume_up', 'volume_down'])
 const ALLOWED_ORIENTATIONS = new Set(['portrait', 'landscape_left', 'landscape_right', 'portrait_upside_down'])
 
+async function runOrcaEmulatorCmd(orcaBin: string, args: string[], timeoutMs = 10_000): Promise<void> {
+  try {
+    await exec(orcaBin, args, { timeoutMs })
+  } catch (e) {
+    const err = e as Error & { stdout?: string; stderr?: string }
+    const raw = err.stdout || err.message || ''
+    const start = raw.indexOf('{')
+    if (start >= 0) {
+      try {
+        const parsed = JSON.parse(raw.slice(start)) as { error?: { code?: string; message?: string } }
+        if (parsed.error?.message) {
+          const status = parsed.error.code === 'emulator_input_blocked' ? 409 : 500
+          throw Object.assign(new Error(parsed.error.message), { status, code: parsed.error.code })
+        }
+      } catch (inner) {
+        if ((inner as { status?: number }).status) throw inner
+      }
+    }
+    throw e
+  }
+}
+
+async function unblockIosSimulatorInput(session: PreviewSession): Promise<void> {
+  if (process.env.MOBILE_LAUNCHPAD_DISABLE_ORCA_CLI === '1') return
+  if (session.platform === 'android') return
+  await exec('xcrun', ['simctl', 'spawn', session.udid, 'notifyutil', '-s', 'com.apple.coredevice.dtuhidd.active', '0'], {
+    timeoutMs: 10_000
+  })
+  await exec('xcrun', ['simctl', 'spawn', session.udid, 'launchctl', 'kickstart', '-k', 'system/com.apple.backboardd'], {
+    timeoutMs: 10_000
+  })
+  const orcaBin = resolveOrcaBinary()
+  await exec(
+    orcaBin,
+    ['emulator', 'kill', '--device', session.udid, '--worktree', `id:${session.workspaceId}`, '--json'],
+    { timeoutMs: 10_000 }
+  ).catch(() => undefined)
+  const reattached = await attachLocalEmulatorStream(session.udid, session.workspaceId)
+  if (reattached.streamUrl) session.streamUrl = reattached.streamUrl
+}
+
 async function dispatchPreviewInput(session: PreviewSession, body: Record<string, unknown>): Promise<void> {
   const orcaBin = resolveOrcaBinary()
   const scope = ['--device', session.udid, '--worktree', `id:${session.workspaceId}`, '--json']
   const runOrca = (args: string[]) =>
     process.env.MOBILE_LAUNCHPAD_DISABLE_ORCA_CLI === '1'
       ? Promise.resolve()
-      : exec(orcaBin, args, { timeoutMs: 10_000 }).then(() => undefined)
+      : runOrcaEmulatorCmd(orcaBin, args, 10_000)
   const action = String(body.action ?? '')
+  if (action === 'unblock') {
+    await unblockIosSimulatorInput(session)
+    return
+  }
   if (action === 'tap') {
     const x = Math.max(0, Math.min(1, Number(body.x)))
     const y = Math.max(0, Math.min(1, Number(body.y)))
@@ -580,10 +625,14 @@ export async function startBridgeServer(config: BridgeServerConfig): Promise<Bri
       }
       sendJson(res, 404, { ok: false, error: 'Not found' })
     } catch (e) {
-      const err = e as Error & { status?: number }
+      const err = e as Error & { status?: number; code?: string }
       const status = typeof err.status === 'number' ? err.status : 500
       if (!res.headersSent) {
-        sendJson(res, status, { ok: false, error: err.message || 'Internal bridge error' })
+        sendJson(res, status, {
+          ok: false,
+          ...(err.code ? { code: err.code } : {}),
+          error: err.message || 'Internal bridge error'
+        })
       }
     }
   })

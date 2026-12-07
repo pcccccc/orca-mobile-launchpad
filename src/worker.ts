@@ -16,7 +16,7 @@ import {
   focusRemoteTerminal,
   listOrcaEmulatorDevices,
   listRemoteTerminals,
-  openBrowserTab
+  openPluginPanel
 } from './orca-cli'
 import {
   DEFAULT_CONFIGURATION,
@@ -38,6 +38,7 @@ import { progressOf } from './progress'
 import './protocol'
 import { startBridgeServer, type BridgeServerHandle } from './remote/bridge-server'
 import { RemoteManager } from './remote/manager'
+import { PreviewStreamPump } from './remote/preview-pump'
 import {
   DEFAULT_BRIDGE_PORT,
   parseHostOverrides,
@@ -233,6 +234,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
 
   const remoteManager = new RemoteManager(readRemoteSettings)
+  const previewPump = new PreviewStreamPump()
 
   if (hasSettings()) {
     const sub = orca.settings.onDidChange(({ key }) => {
@@ -247,6 +249,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     cleanups.add(() => sub.dispose())
   }
   cleanups.add(async () => {
+    previewPump.close()
     if (bridgeHandle) {
       const old = bridgeHandle
       bridgeHandle = null
@@ -1136,27 +1139,21 @@ export default function activate(orca: OrcaWorkerApi): void {
         platform: dest.platform,
         ...(dest.osFamily ? { osFamily: dest.osFamily } : {})
       })
-      const prefix = prep.previewUrl.replace(/\/preview\/[^/]+$/, '/preview/')
-      const tab = await openBrowserTab({
-        url: prep.previewUrl,
-        workspaceId: workspace.id,
-        envId: env.id,
-        split: 'right',
-        focus: true,
-        matchUrlPrefix: prefix
+      const nextState = previewPump.setTarget({
+        previewUrl: prep.previewUrl,
+        hasMjpeg: prep.hasMjpeg,
+        deviceName: dest.name,
+        host: env.name,
+        platform: dest.platform,
+        ...(dest.osFamily ? { osFamily: dest.osFamily } : {}),
+        udid: dest.udid,
+        workspaceId: workspace.id
       })
-      if (!tab.opened && process.env.MOBILE_LAUNCHPAD_DISABLE_ORCA_CLI !== '1') {
-        // Fallback: open in a local Orca browser tab or default browser if remote tab create failed.
-        const localTab = await openBrowserTab({
-          url: prep.previewUrl,
-          workspaceId: workspace.id,
-          split: 'right',
-          focus: true,
-          matchUrlPrefix: prefix
-        })
-        if (!localTab.opened) {
-          await exec('open', [prep.previewUrl]).catch(() => undefined)
-        }
+      orca.panels.post('preview.changed', nextState)
+      // Open the native Device Preview panel directly inside this local Orca window's right sidebar.
+      const opened = await openPluginPanel('preview')
+      if (!opened.opened && opened.message) {
+        orca.log(`openPluginPanel(preview): ${opened.message}`)
       }
       return {
         attached: true,
@@ -1336,6 +1333,9 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
 
   orca.panels.handle('preview.open', async (input) => openPreview(input?.udid))
+  orca.panels.handle('preview.state', () => toJson(previewPump.state()))
+  orca.panels.handle('preview.frame', async (input) => toJson(await previewPump.nextFrame(input ?? {})))
+  orca.panels.handle('preview.input', async (input) => toJson(await previewPump.sendInput(input ?? {})))
 
   orca.panels.handle('remote.configure', async (input) => {
     const envId = input.envId || focused?.environment?.id
