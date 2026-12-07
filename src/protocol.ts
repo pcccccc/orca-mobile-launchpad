@@ -30,7 +30,7 @@ declare module 'orca' {
     /** Sends a build failure or crash summary + log tail to the worktree's AI chat agent (or launches the default agent). */
     'ai.fix': {
       input: { key?: string; path?: string }
-      output: { sent: boolean; mode?: 'chat' | 'launched'; agent?: string; title?: string; message?: string }
+      output: { sent: boolean; opened?: boolean; mode?: 'chat' | 'launched'; agent?: string; title?: string; message?: string }
     }
     /** Attaches the current (or requested) simulator/emulator/Android device and opens the live preview panel. */
     'preview.open': { input: { udid?: string; key?: string }; output: { attached: boolean; previewUrl?: string; message?: string } }

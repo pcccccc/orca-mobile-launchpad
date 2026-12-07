@@ -118,8 +118,10 @@ export type RunState = {
 }
 
 export type WorkspaceInfo = {
-  /** The id Orca's terminal and workspace calls take. */
+  /** The id Orca's terminal and workspace calls take (on the workspace's own host). */
   id: string
+  /** The id local Orca Desktop reports in `workspace.readContext` / `workspace.list` for `workspace.open`. */
+  desktopId?: string
   name: string
   branch: string
   path: string

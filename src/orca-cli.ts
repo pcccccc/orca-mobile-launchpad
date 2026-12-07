@@ -171,6 +171,7 @@ export async function findRemoteWorkspace(
       if (hit) {
         return {
           ...hit,
+          desktopId: workspaceId,
           name: displayName || hit.name,
           branch: branch || hit.branch
         }

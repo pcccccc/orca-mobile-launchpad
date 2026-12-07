@@ -365,8 +365,14 @@ export default function activate(orca: OrcaWorkerApi): void {
     const row =
       workspaces.find((w) => w.id === context.workspaceId) ??
       workspaces.find((w) => context.workspaceId!.endsWith(w.id) || w.id.endsWith(context.workspaceId!))
-    if (row) {
-      return { id: context.workspaceId, name: context.displayName || row.name, branch: context.branch, path: row.path }
+    if (row && (!row.hostId || row.hostId === 'local')) {
+      return {
+        id: context.workspaceId,
+        desktopId: row.id,
+        name: context.displayName || row.name,
+        branch: context.branch,
+        path: row.path
+      }
     }
     const remote = await findRemoteWorkspace(context.workspaceId, context.displayName, context.branch).catch((e) => {
       orca.log(`findRemoteWorkspace: ${(e as Error).message}`)
@@ -376,7 +382,60 @@ export default function activate(orca: OrcaWorkerApi): void {
       orca.log(`workspace ${context.workspaceId} not found in workspace.list or paired environments`)
       return null
     }
-    return remote
+    return { ...remote, desktopId: row?.id ?? context.workspaceId }
+  }
+
+  /** Switches local Orca Desktop's sidebar to `workspace` (local or paired remote host). */
+  async function openWorkspaceInDesktop(workspace: WorkspaceInfo): Promise<boolean> {
+    if (!canNavigate()) return false
+    const candidates: string[] = []
+    const addCandidate = (id?: string) => {
+      if (id && !candidates.includes(id)) candidates.push(id)
+    }
+    let diag = ''
+    try {
+      const { workspaces } = await orca.host.call('workspace.list')
+      const isRemote = Boolean(workspace.environment)
+      const hit =
+        workspaces.find((w) => Boolean(workspace.desktopId) && w.id === workspace.desktopId) ??
+        workspaces.find((w) => {
+          const rowRemote = Boolean(w.hostId && w.hostId !== 'local')
+          if (rowRemote !== isRemote) return false
+          return (
+            w.id === workspace.id ||
+            w.id.endsWith(workspace.id) ||
+            workspace.id.endsWith(w.id) ||
+            w.path === workspace.path
+          )
+        }) ??
+        workspaces.find((w) => w.id === workspace.id || w.id.endsWith(workspace.id) || workspace.id.endsWith(w.id))
+      if (hit) addCandidate(hit.id)
+      else if (isRemote) {
+        const remotes = workspaces.filter((w) => w.hostId && w.hostId !== 'local').map((w) => `${w.hostId}:${w.id}`)
+        diag = remotes.length ? ` (remote rows: ${remotes.slice(0, 4).join(', ')})` : ' (no remote rows in workspace.list)'
+      }
+    } catch {
+      // Fall through to direct candidate ids.
+    }
+    addCandidate(workspace.desktopId)
+    addCandidate(workspace.id)
+    if (workspace.environment) {
+      addCandidate(`runtime:${workspace.environment.id}::${workspace.id}`)
+    }
+    let lastErr: string | undefined
+    for (const workspaceId of candidates) {
+      try {
+        await orca.host.call('workspace.open', { workspaceId })
+        return true
+      } catch (e) {
+        lastErr = (e as Error).message
+      }
+    }
+    if (workspace.environment) {
+      if (lastErr) orca.log(`workspace.open(${workspace.name}): ${lastErr}${diag}`)
+      await activateRemoteWorkspace(workspace.environment.id, workspace.id).catch(() => undefined)
+    }
+    return false
   }
 
   const canNavigate = () => orca.grantedCapabilities.includes('workspace:write')
@@ -1594,11 +1653,16 @@ export default function activate(orca: OrcaWorkerApi): void {
         : await readFileTail(run.logPath, 24_576).catch(() => undefined)
     }
     const prompt = buildAiFixPrompt(workspace, run, extraLog ? formatLiveLog(extraLog, 90, 3_500) : undefined)
-    return sendPromptToWorktreeAgent({
+    const res = await sendPromptToWorktreeAgent({
       workspaceId: workspace.id,
       ...(workspace.environment ? { envId: workspace.environment.id } : {}),
       prompt
     })
+    if (res.sent) {
+      const opened = await openWorkspaceInDesktop(workspace)
+      return { ...res, opened }
+    }
+    return res
   })
 
   orca.panels.handle('preview.open', async (input) => openPreview(input?.udid, input?.key))
@@ -1646,12 +1710,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     const workspace = resolved ? runWorkspaces.get(resolved) : undefined
     if (!workspace || !canNavigate()) return { shown: false }
     if (terminal) return { shown: await showRunTerminal(resolved!) }
-    if (workspace.environment) {
-      await activateRemoteWorkspace(workspace.environment.id, workspace.id)
-      return { shown: true }
-    }
-    await orca.host.call('workspace.open', { workspaceId: workspace.id })
-    return { shown: true }
+    const opened = await openWorkspaceInDesktop(workspace)
+    return { shown: opened || Boolean(workspace.environment) }
   })
 
   orca.panels.handle('simulator.createForWorktree', async ({ baseUdid, osFamily }) => {

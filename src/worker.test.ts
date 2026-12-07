@@ -24,6 +24,7 @@ function hostFor(root: string, extra: Record<string, unknown> = {}) {
         workspaces: [{ id: 'ws-1', kind: 'worktree', name: 'bill-customer', path: root, branch: 'feature/x', hostId: 'local' }],
         truncated: false
       },
+      'workspace.open': { opened: true },
       ...extra
     }
   })
@@ -173,7 +174,9 @@ test('a failed build reports its errors and log tail', async () => {
     try {
       const fixRes = await worker.request('ai.fix', {})
       assert.equal(fixRes.sent, true)
+      assert.equal(fixRes.opened, true)
       assert.equal(fixRes.mode, 'chat')
+      assert.deepEqual(host.callsOf('workspace.open'), [{ workspaceId: 'ws-1' }])
     } finally {
       if (prevDisableCli === undefined) delete process.env.MOBILE_LAUNCHPAD_DISABLE_ORCA_CLI
       else process.env.MOBILE_LAUNCHPAD_DISABLE_ORCA_CLI = prevDisableCli
