@@ -1,6 +1,5 @@
 // Zero-dependency interactive live emulator preview page served by the Remote Bridge Server.
-// Styled after Apple's Xcode Device Hub: streams MJPEG directly from Orca's emulator helper
-// (with automatic PNG polling fallback) and adapts controls for iPhone, iPhone Duo, Apple TV, and Android.
+// 1:1 Apple Xcode 27.2 Device Hub floating glass controls for iPhone, iPhone Duo, Apple TV, and Android.
 import type { AppleOsFamily, Platform } from '../types'
 
 export type PreviewPageOptions = {
@@ -20,6 +19,10 @@ function escapeHtml(text: string): string {
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;')
 }
+
+const SVG_HOME_GRID = `<svg viewBox="0 0 20 20" fill="currentColor"><rect x="4" y="4" width="3.1" height="3.1" rx="0.85"/><rect x="8.45" y="4" width="3.1" height="3.1" rx="0.85"/><rect x="12.9" y="4" width="3.1" height="3.1" rx="0.85"/><rect x="4" y="8.45" width="3.1" height="3.1" rx="0.85"/><rect x="8.45" y="8.45" width="3.1" height="3.1" rx="0.85"/><rect x="12.9" y="8.45" width="3.1" height="3.1" rx="0.85"/><rect x="4" y="12.9" width="3.1" height="3.1" rx="0.85"/><rect x="8.45" y="12.9" width="3.1" height="3.1" rx="0.85"/><rect x="12.9" y="12.9" width="3.1" height="3.1" rx="0.85"/></svg>`
+const SVG_SCREENSHOT = `<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3.2 6.4V4.8A1.6 1.6 0 0 1 4.8 3.2h1.6"/><path d="M13.6 3.2h1.6a1.6 1.6 0 0 1 1.6 1.6v1.6"/><path d="M16.8 13.6v1.6a1.6 1.6 0 0 1-1.6 1.6h-1.6"/><path d="M6.4 16.8H4.8a1.6 1.6 0 0 1-1.6-1.6v-1.6"/><path fill="currentColor" stroke="none" fill-rule="evenodd" d="M8.3 6.3h3.4l.75 1.15h1.15c.77 0 1.4.63 1.4 1.4v3.35c0 .77-.63 1.4-1.4 1.4H6.4c-.77 0-1.4-.63-1.4-1.4V8.85c0-.77.63-1.4 1.4-1.4h1.15L8.3 6.3ZM10 12.2a1.75 1.75 0 1 0 0-3.5 1.75 1.75 0 0 0 0 3.5Z"/></svg>`
+const SVG_ROTATE = `<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="6.5" y="6.5" width="7" height="7" rx="1.45"/><path d="M3.7 9.4A6.3 6.3 0 0 1 7.8 3.6"/><path d="M6.4 2.4 8.2 3.5 7 5.2"/><path d="M16.3 10.6a6.3 6.3 0 0 1-4.1 5.8"/><path d="M13.6 17.6 11.8 16.5 13 14.8"/></svg>`
 
 export function renderPreviewHtml(opts: PreviewPageOptions): string {
   const title = `${opts.name} · ${opts.host}`
@@ -45,30 +48,30 @@ export function renderPreviewHtml(opts: PreviewPageOptions): string {
 <style>
   :root {
     color-scheme: dark;
-    --dh-stage: #111216;
-    --dh-stage-glow: rgba(255, 255, 255, 0.038);
-    --dh-chrome: rgba(22, 24, 29, 0.86);
-    --dh-glass: rgba(32, 35, 42, 0.78);
-    --dh-glass-hover: rgba(255, 255, 255, 0.09);
-    --dh-glass-active: rgba(10, 132, 255, 0.20);
-    --dh-rim: rgba(255, 255, 255, 0.09);
-    --dh-rim-strong: rgba(255, 255, 255, 0.16);
-    --dh-divider: rgba(255, 255, 255, 0.10);
-    --dh-text: #f2f4f8;
-    --dh-muted: #8e96a6;
+    --dh-stage: #1e1e1e;
+    --dh-pill-bg: rgba(58, 58, 60, 0.78);
+    --dh-pill-hover: rgba(255, 255, 255, 0.12);
+    --dh-pill-active-bg: rgba(255, 255, 255, 0.16);
+    --dh-pill-border: rgba(255, 255, 255, 0.13);
+    --dh-pill-rim: rgba(255, 255, 255, 0.17);
+    --dh-pill-shadow: 0 6px 20px rgba(0, 0, 0, 0.36), inset 0 0.5px 0 var(--dh-pill-rim);
+    --dh-popover-bg: rgba(42, 42, 45, 0.94);
+    --dh-divider: rgba(255, 255, 255, 0.22);
+    --dh-text: #f2f2f7;
+    --dh-muted: #8e8e93;
     --dh-accent: #0a84ff;
     --dh-ok: #30d158;
     --dh-warn: #ff9f0a;
     --dh-err: #ff453a;
-    --dh-bezel-bg: linear-gradient(160deg, #282b33 0%, #17191f 52%, #111317 100%);
-    --dh-screen-outline: rgba(255, 255, 255, 0.10);
-    --dh-shadow: 0 28px 68px rgba(0, 0, 0, 0.62), 0 6px 18px rgba(0, 0, 0, 0.34);
+    --dh-bezel-bg: linear-gradient(160deg, #2b2b2e 0%, #171719 52%, #111113 100%);
+    --dh-screen-outline: rgba(255, 255, 255, 0.09);
+    --dh-bezel-shadow: 0 24px 60px rgba(0, 0, 0, 0.58), 0 4px 14px rgba(0, 0, 0, 0.32);
+    --dh-tip-bg: rgba(28, 28, 30, 0.95);
   }
   * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
   html, body {
     margin: 0; padding: 0; height: 100%; width: 100%;
-    background: var(--dh-stage);
-    color: var(--dh-text);
+    background: var(--dh-stage); color: var(--dh-text);
     font: 12px/1.35 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
     -webkit-font-smoothing: antialiased;
     overflow: hidden;
@@ -77,71 +80,86 @@ export function renderPreviewHtml(opts: PreviewPageOptions): string {
 
   header {
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
-    height: 40px; padding: 0 14px;
-    background: var(--dh-chrome);
-    backdrop-filter: blur(20px) saturate(180%); -webkit-backdrop-filter: blur(20px) saturate(180%);
-    border-bottom: 1px solid var(--dh-rim); flex-shrink: 0; z-index: 10;
+    padding: 10px 14px 6px; flex-shrink: 0; z-index: 20; position: relative;
   }
   .meta { display: flex; align-items: center; gap: 8px; min-width: 0; }
-  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--dh-ok); box-shadow: 0 0 8px rgba(48,209,88,0.50); flex-shrink: 0; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--dh-ok); box-shadow: 0 0 7px rgba(48,209,88,0.50); flex-shrink: 0; }
   .dot.poll { background: var(--dh-warn); box-shadow: none; }
   .dot.err { background: var(--dh-err); box-shadow: none; }
-  .title { font-size: 12.5px; font-weight: 600; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .host-pill {
-    font-size: 10.5px; font-weight: 500; color: var(--dh-muted);
-    padding: 2px 7px; border-radius: 999px; background: rgba(128, 136, 152, 0.12);
-    font-variant-numeric: tabular-nums; white-space: nowrap;
+  .title-col { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+  .title { font-size: 13px; font-weight: 600; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sub { font-size: 11px; color: var(--dh-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+  .top-pills { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+  .top-pill {
+    display: inline-flex; align-items: center; gap: 1px;
+    height: 32px; padding: 0 4px; border-radius: 999px;
+    background: var(--dh-pill-bg); backdrop-filter: blur(22px) saturate(180%); -webkit-backdrop-filter: blur(22px) saturate(180%);
+    border: 1px solid var(--dh-pill-border); box-shadow: var(--dh-pill-shadow);
   }
-  .actions { display: flex; align-items: center; gap: 3px; }
-  .bar-sep { width: 1px; height: 15px; background: var(--dh-divider); margin: 0 4px; flex-shrink: 0; }
 
   button {
-    appearance: none; border: 1px solid transparent; background: transparent; color: var(--dh-text);
-    font: inherit; cursor: pointer;
-    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
-    white-space: nowrap;
-    transition-property: background-color, color, border-color, transform, opacity;
+    appearance: none; border: none; background: transparent; color: var(--dh-text);
+    font: inherit; cursor: pointer; position: relative;
+    display: inline-flex; align-items: center; justify-content: center; gap: 4px; white-space: nowrap;
+    transition-property: background-color, color, transform, opacity;
     transition-duration: 110ms; transition-timing-function: ease-out;
   }
-  button:active { transform: scale(0.96); }
+  button:active { transform: scale(0.93); }
   button:focus-visible { outline: 2px solid var(--dh-accent); outline-offset: 1px; }
-  button svg { width: 15px; height: 15px; flex-shrink: 0; }
-  .icon-btn { width: 28px; height: 28px; padding: 0; border-radius: 7px; color: var(--dh-muted); }
-  .icon-btn:hover { background: var(--dh-glass-hover); color: var(--dh-text); }
-  .icon-btn.active { background: var(--dh-glass-active); color: var(--dh-accent); border-color: rgba(10,132,255,0.32); }
-  .warn-btn { border-color: var(--dh-warn); color: var(--dh-warn); border-radius: 7px; padding: 3px 9px; font-size: 11px; }
 
-  .stage {
-    flex: 1; min-height: 0; display: flex; flex-direction: column;
-    align-items: center; justify-content: center;
-    padding: 16px; position: relative; overflow: hidden;
+  [data-tip]::after {
+    content: attr(data-tip); position: absolute; bottom: calc(100% + 10px); left: 50%;
+    transform: translateX(-50%) translateY(3px); padding: 3px 8px; border-radius: 6px;
+    background: var(--dh-tip-bg); color: #f2f2f7; border: 1px solid rgba(255,255,255,0.14);
+    box-shadow: 0 6px 16px rgba(0,0,0,0.42); font-size: 10.5px; font-weight: 500;
+    pointer-events: none; opacity: 0; z-index: 50;
+    transition-property: opacity, transform; transition-duration: 120ms; transition-timing-function: ease-out;
   }
-  .bezel-wrap {
-    flex: 1; min-height: 0; width: 100%;
-    display: flex; flex-direction: column; align-items: center; justify-content: center;
-    gap: 14px; position: relative;
+  [data-tip]:hover::after { opacity: 1; transform: translateX(-50%) translateY(0); }
+  header [data-tip]::after { bottom: auto; top: calc(100% + 9px); transform: translateX(-50%) translateY(-3px); }
+  header [data-tip]:hover::after { transform: translateX(-50%) translateY(0); }
+  header .top-pills > :last-child > :last-child[data-tip]::after { left: auto; right: 0; transform: translateY(-3px); }
+  header .top-pills > :last-child > :last-child[data-tip]:hover::after { transform: translateY(0); }
+
+  .top-btn { width: 28px; height: 26px; padding: 0; border-radius: 999px; color: var(--dh-text); opacity: 0.78; }
+  .top-btn svg { width: 16px; height: 16px; }
+  .top-btn:hover { background: var(--dh-pill-hover); opacity: 1; }
+  .top-btn.active { background: var(--dh-pill-active-bg); color: var(--dh-accent); opacity: 1; }
+  .warn-btn { border: 1px solid var(--dh-warn); color: var(--dh-warn); border-radius: 999px; padding: 3px 10px; font-size: 11px; }
+
+  .more-pop {
+    display: none; flex-direction: column; gap: 4px;
+    position: absolute; top: 46px; right: 14px; min-width: 196px;
+    padding: 6px; border-radius: 14px;
+    background: var(--dh-popover-bg); backdrop-filter: blur(26px) saturate(180%);
+    border: 1px solid var(--dh-pill-border); box-shadow: 0 14px 36px rgba(0,0,0,0.48); z-index: 40;
   }
+  .more-pop.show { display: flex; }
+  .menu-item { width: 100%; justify-content: flex-start; gap: 8px; height: 30px; padding: 0 10px; border-radius: 8px; font-size: 12px; color: var(--dh-text); }
+  .menu-item svg { width: 15px; height: 15px; opacity: 0.85; }
+  .menu-item:hover { background: var(--dh-pill-hover); }
+  .menu-sep { height: 1px; background: var(--dh-divider); margin: 3px 6px; opacity: 0.6; }
+  .hinge-row { display: flex; flex-direction: column; gap: 6px; padding: 5px 10px 6px; }
+  .hinge-head { display: flex; align-items: center; justify-content: space-between; font-size: 11px; color: var(--dh-muted); }
+  .hinge-deg { font-weight: 600; color: var(--dh-text); font-variant-numeric: tabular-nums; }
+  .hinge-slider { -webkit-appearance: none; appearance: none; width: 100%; height: 4px; border-radius: 99px; background: var(--dh-divider); cursor: pointer; }
+  .hinge-slider::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; border-radius: 50%; background: #fff; border: 1px solid rgba(0,0,0,0.22); box-shadow: 0 1px 4px rgba(0,0,0,0.36); }
+
+  .stage { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 8px 16px 16px; position: relative; overflow: hidden; }
+  .bezel-wrap { flex: 1; min-height: 0; width: 100%; display: flex; align-items: center; justify-content: center; position: relative; }
   .frame {
     position: relative; display: flex; align-items: center; justify-content: center;
-    padding: ${isTv ? '6px 6px 13px' : '9px'};
-    border-radius: ${isTv ? '14px' : '27px'};
-    background: ${isTv ? 'linear-gradient(180deg, #262932 0%, #13151a 100%)' : 'var(--dh-bezel-bg)'};
-    box-shadow: 0 0 0 1px rgba(255,255,255,0.11), inset 0 1px 0 rgba(255,255,255,0.10), var(--dh-shadow);
+    padding: ${isTv ? '6px 6px 12px' : '8px'}; border-radius: ${isTv ? '14px' : '26px'};
+    background: ${isTv ? 'linear-gradient(180deg, #27272a 0%, #141416 100%)' : 'var(--dh-bezel-bg)'};
+    box-shadow: 0 0 0 1px rgba(255,255,255,0.12), inset 0 1px 0 rgba(255,255,255,0.12), var(--dh-bezel-shadow);
     flex-shrink: 0;
-  }
-  ${
-    isTv
-      ? `.frame::after { content: ""; position: absolute; bottom: 5px; left: 50%; transform: translateX(-50%); width: 18px; height: 2px; border-radius: 99px; background: rgba(255,255,255,0.28); }`
-      : ''
   }
   .screen-clip {
     position: relative; border-radius: ${isTv ? '8px' : '18px'}; overflow: hidden; background: #000;
-    display: flex; align-items: center; justify-content: center;
-    box-shadow: 0 0 0 1px var(--dh-screen-outline);
+    display: flex; align-items: center; justify-content: center; box-shadow: 0 0 0 1px var(--dh-screen-outline);
   }
-  #screen {
-    display: block; cursor: ${isTv ? 'default' : 'pointer'}; touch-action: none; -webkit-user-drag: none;
-  }
+  #screen { display: block; cursor: ${isTv ? 'default' : 'pointer'}; touch-action: none; -webkit-user-drag: none; }
   #fold-crease {
     position: absolute; pointer-events: none; opacity: 0; transition: opacity 220ms ease;
     left: 50%; top: 0; bottom: 0; width: 14px; transform: translateX(-50%);
@@ -160,55 +178,39 @@ export function renderPreviewHtml(opts: PreviewPageOptions): string {
   }
   .ripple.go { transform: translate(-50%, -50%) scale(1.45); opacity: 0; }
 
-  #duo-strip {
-    display: inline-flex; align-items: center; gap: 8px;
-    padding: 4px 10px 4px 4px; border-radius: 999px;
-    background: var(--dh-glass);
-    backdrop-filter: blur(20px) saturate(180%); -webkit-backdrop-filter: blur(20px) saturate(180%);
-    border: 1px solid var(--dh-rim);
-    box-shadow: 0 6px 20px rgba(0,0,0,0.22), inset 0 1px 0 rgba(255,255,255,0.06);
-    flex-shrink: 0;
+  .hub-bar { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 10px; padding-top: 12px; flex-shrink: 0; position: relative; z-index: 15; }
+  .hub-pill {
+    display: inline-flex; align-items: center; gap: 2px;
+    height: 38px; padding: 0 5px; border-radius: 999px;
+    background: var(--dh-pill-bg); backdrop-filter: blur(24px) saturate(180%); -webkit-backdrop-filter: blur(24px) saturate(180%);
+    border: 1px solid var(--dh-pill-border); box-shadow: var(--dh-pill-shadow);
   }
-  .pose-seg { display: inline-flex; gap: 2px; padding: 2px; border-radius: 999px; background: rgba(0,0,0,0.22); }
-  .pose-btn { height: 22px; padding: 0 9px; border-radius: 999px; font-size: 11px; font-weight: 500; color: var(--dh-muted); }
-  .pose-btn:hover { color: var(--dh-text); }
-  .pose-btn.active { background: var(--dh-accent); color: #fff; box-shadow: 0 1px 4px rgba(10,132,255,0.36); }
-  .hinge-slider { -webkit-appearance: none; appearance: none; width: 88px; height: 4px; border-radius: 99px; background: var(--dh-divider); cursor: pointer; }
-  .hinge-slider::-webkit-slider-thumb { -webkit-appearance: none; width: 13px; height: 13px; border-radius: 50%; background: #fff; border: 1px solid rgba(0,0,0,0.20); box-shadow: 0 1px 4px rgba(0,0,0,0.34); }
-  .hinge-deg { font-size: 11px; font-weight: 600; color: var(--dh-muted); font-variant-numeric: tabular-nums; min-width: 28px; text-align: right; }
+  .hub-pill.solo { width: 38px; padding: 0; justify-content: center; }
+  .hub-pill .sep { width: 1px; height: 18px; background: var(--dh-divider); margin: 0 4px; flex-shrink: 0; }
+  .hub-btn { width: 34px; height: 32px; padding: 0; border-radius: 999px; color: var(--dh-text); opacity: 0.94; }
+  .hub-pill.solo .hub-btn { width: 34px; height: 34px; }
+  .hub-btn svg { width: 19px; height: 19px; }
+  .hub-btn:hover { background: var(--dh-pill-hover); opacity: 1; }
+  .hub-btn.pose-active, .hub-btn.active { color: var(--dh-accent); opacity: 1; }
 
   .kbd-pop {
     display: none; align-items: center; gap: 6px;
-    position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%);
-    padding: 5px 6px 5px 12px; border-radius: 999px;
-    background: var(--dh-glass); backdrop-filter: blur(22px) saturate(180%);
-    border: 1px solid var(--dh-rim-strong); box-shadow: 0 12px 30px rgba(0,0,0,0.38);
-    width: min(320px, calc(100% - 24px)); z-index: 15;
+    position: absolute; bottom: 64px; left: 50%; transform: translateX(-50%);
+    padding: 5px 6px 5px 14px; border-radius: 999px;
+    background: var(--dh-popover-bg); backdrop-filter: blur(26px) saturate(180%);
+    border: 1px solid var(--dh-pill-border); box-shadow: var(--dh-pill-shadow);
+    width: min(330px, calc(100% - 28px)); z-index: 35;
   }
   .kbd-pop.show { display: flex; }
   .kbd-pop input { flex: 1; min-width: 0; border: none; background: transparent; color: var(--dh-text); font: inherit; outline: none; user-select: text; -webkit-user-select: text; }
   .kbd-pop input::placeholder { color: var(--dh-muted); }
-  .kbd-send { height: 24px; padding: 0 11px; border-radius: 999px; background: var(--dh-accent); color: #fff; font-size: 11px; font-weight: 500; }
-
-  footer {
-    display: flex; align-items: center; justify-content: center; gap: 2px; flex-wrap: wrap;
-    min-height: 44px; padding: 6px 12px;
-    background: var(--dh-chrome);
-    backdrop-filter: blur(20px) saturate(180%); -webkit-backdrop-filter: blur(20px) saturate(180%);
-    border-top: 1px solid var(--dh-rim); flex-shrink: 0; z-index: 10;
-  }
-  .deck-btn { height: 29px; padding: 0 9px; border-radius: 7px; color: var(--dh-muted); font-size: 11.5px; font-weight: 500; }
-  .deck-btn:hover { background: var(--dh-glass-hover); color: var(--dh-text); }
-  .deck-btn.active { background: var(--dh-glass-active); color: var(--dh-accent); border-color: rgba(10,132,255,0.30); }
-  .dpad-inline { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: 8px; background: rgba(0,0,0,0.22); border: 1px solid var(--dh-rim); }
-  .dpad-inline .deck-btn { height: 26px; width: 26px; padding: 0; }
-  .dpad-inline .ok-btn { width: auto; padding: 0 8px; font-size: 10.5px; font-weight: 600; color: var(--dh-text); }
+  .kbd-send { height: 24px; padding: 0 12px; border-radius: 999px; background: var(--dh-accent); color: #fff; font-size: 11px; font-weight: 500; }
 
   .toast {
-    position: absolute; top: 12px; left: 50%; transform: translateX(-50%) translateY(-4px);
-    background: rgba(18, 20, 25, 0.90); backdrop-filter: blur(16px); border: 1px solid rgba(255,255,255,0.14);
+    position: absolute; top: 8px; left: 50%; transform: translateX(-50%) translateY(-4px);
+    background: var(--dh-tip-bg); backdrop-filter: blur(16px); border: 1px solid rgba(255,255,255,0.14);
     color: var(--dh-text); padding: 4px 12px; border-radius: 999px; font-size: 11px; font-weight: 500;
-    pointer-events: none; opacity: 0; transition-property: opacity, transform; transition-duration: 160ms; z-index: 20;
+    pointer-events: none; opacity: 0; transition-property: opacity, transform; transition-duration: 160ms; z-index: 45;
   }
   .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 </style>
@@ -217,21 +219,56 @@ export function renderPreviewHtml(opts: PreviewPageOptions): string {
   <header>
     <div class="meta">
       <span id="dot" class="dot"></span>
-      <span class="title">${escapeHtml(opts.name)}</span>
-      <span id="mode" class="host-pill">${opts.hasMjpeg ? 'Live MJPEG' : 'Snapshot'} · ${escapeHtml(opts.host)}</span>
+      <div class="title-col">
+        <span class="title">${escapeHtml(opts.name)}</span>
+        <span id="mode" class="sub">${opts.hasMjpeg ? 'Live MJPEG' : 'Snapshot'} · ${escapeHtml(opts.host)}</span>
+      </div>
     </div>
-    <div class="actions">
+    <div class="top-pills">
       <button id="btn-unblock" class="warn-btn" style="display:none">Unlock Touch</button>
-      <button id="btn-appearance" class="icon-btn" title="Toggle Light / Dark Appearance">
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.75"/><path d="M8 2.25A5.75 5.75 0 0 1 8 13.75Z" fill="currentColor" stroke="none"/></svg>
-      </button>
-      <button id="btn-shot" class="icon-btn" title="Download Screenshot">
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.25 5.25A1.5 1.5 0 0 1 3.75 3.75h1.1l.85-1.15a1 1 0 0 1 .8-.4h3a1 1 0 0 1 .8.4l.85 1.15h1.1a1.5 1.5 0 0 1 1.5 1.5v6.5a1.5 1.5 0 0 1-1.5 1.5h-8.5a1.5 1.5 0 0 1-1.5-1.5v-6.5Z"/><circle cx="8" cy="8.5" r="2.35"/></svg>
-      </button>
-      <button id="btn-reload" class="icon-btn" title="Reconnect stream">
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.25 8a5.25 5.25 0 1 1-1.38-3.55"/><path d="M13.25 2.75v2.5h-2.5"/></svg>
-      </button>
+      <div class="top-pill">
+        <button id="btn-kbd" type="button" class="top-btn" data-action="keyboard" data-tip="Type Text">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><rect x="2.25" y="4.75" width="15.5" height="10.5" rx="2.2"/><path d="M5.25 7.75h.75M8 7.75h.75M10.75 7.75h.75M13.5 7.75h.75M5.25 10.25h.75M8 10.25h.75M10.75 10.25h.75M13.5 10.25h.75M6.75 12.75h6.5"/></svg>
+        </button>
+        <button id="btn-appearance" type="button" class="top-btn" data-tip="Appearance">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="10" cy="10" r="6.25"/><path d="M10 3.75A6.25 6.25 0 0 1 10 16.25Z" fill="currentColor" stroke="none"/></svg>
+        </button>
+      </div>
+      <div class="top-pill">
+        <button id="btn-reload" type="button" class="top-btn" data-tip="Reconnect">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><path d="M16 10a6 6 0 1 1-1.6-4.05"/><path d="M16 3.75v2.75h-2.75"/></svg>
+        </button>
+        ${
+          !isAndroid
+            ? `<button id="btn-more" type="button" class="top-btn" data-tip="More Actions">
+          <svg viewBox="0 0 20 20" fill="currentColor"><circle cx="5.2" cy="10" r="1.35"/><circle cx="10" cy="10" r="1.35"/><circle cx="14.8" cy="10" r="1.35"/></svg>
+        </button>`
+            : ''
+        }
+      </div>
     </div>
+
+    ${
+      !isAndroid
+        ? `<div id="more-pop" class="more-pop">
+      ${
+        !isTv
+          ? `<button type="button" class="menu-item" data-btn="lock"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="9" width="11" height="7.5" rx="2"/><path d="M7 9V6.5a3 3 0 0 1 6 0V9"/></svg><span>Lock / Side Button</span></button>`
+          : ''
+      }
+      <button type="button" class="menu-item" data-btn="siri"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="6.5"/><path d="M6.4 10.4c1.4-2.5 2.8 2.5 4.2 0 1.2-2 2.1-.4 3 0"/></svg><span>Siri</span></button>
+      ${
+        isFoldable
+          ? `<div class="menu-sep"></div>
+      <div class="hinge-row">
+        <div class="hinge-head"><span>Hinge Angle</span><span id="hinge-deg" class="hinge-deg">180°</span></div>
+        <input id="hinge-slider" class="hinge-slider" type="range" min="0" max="180" step="5" value="180" />
+      </div>`
+          : ''
+      }
+    </div>`
+        : ''
+    }
   </header>
 
   <main class="stage">
@@ -243,66 +280,63 @@ export function renderPreviewHtml(opts: PreviewPageOptions): string {
           <div id="fold-crease"></div>
         </div>
       </div>
-
-      ${
-        isFoldable
-          ? `<div id="duo-strip">
-        <div class="pose-seg" role="group" aria-label="iPhone Duo Pose">
-          <button type="button" class="pose-btn" data-pose="0">Closed</button>
-          <button type="button" class="pose-btn" data-pose="120">Book</button>
-          <button type="button" class="pose-btn active" data-pose="180">Open</button>
-        </div>
-        <input id="hinge-slider" class="hinge-slider" type="range" min="0" max="180" step="5" value="180" />
-        <span id="hinge-deg" class="hinge-deg">180°</span>
-      </div>`
-          : ''
-      }
     </div>
 
     <form class="kbd-pop" id="kbd-pop">
       <input id="type-input" type="text" placeholder="Type text to device…" autocomplete="off" />
       <button type="submit" class="kbd-send">Send</button>
     </form>
-  </main>
 
-  <footer>
-    ${
-      isTv
-        ? `<div class="dpad-inline">
-      <button type="button" class="deck-btn" data-btn="left" title="Left (←)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 4.5 6 8l3.5 3.5"/></svg></button>
-      <button type="button" class="deck-btn" data-btn="up" title="Up (↑)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 9.5 8 6l3.5 3.5"/></svg></button>
-      <button type="button" class="deck-btn ok-btn" data-btn="select" title="Select (Enter)">OK</button>
-      <button type="button" class="deck-btn" data-btn="down" title="Down (↓)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg></button>
-      <button type="button" class="deck-btn" data-btn="right" title="Right (→)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 4.5 10 8l-3.5 3.5"/></svg></button>
+    <div class="hub-bar">
+      ${
+        isTv
+          ? `<div class="hub-pill">
+        <button type="button" class="hub-btn" data-btn="menu" data-tip="Back (Esc)"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12.4 4.8 7.2 10l5.2 5.2"/></svg></button>
+        <button type="button" class="hub-btn" data-btn="play_pause" data-tip="Play/Pause (Space)"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.8 5.6 10 10l-6.2 4.4V5.6Z"/><path d="M12.8 5.8v8.4M16 5.8v8.4"/></svg></button>
+        <button type="button" class="hub-btn" data-btn="home" data-tip="Home"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><rect x="3.1" y="4.5" width="13.8" height="9" rx="1.6" fill="currentColor" fill-opacity="0.24"/><path d="M7.2 15.8h5.6"/></svg></button>
+        <button type="button" class="hub-btn" data-action="screenshot" data-tip="Screenshot">${SVG_SCREENSHOT}</button>
+        <button type="button" class="hub-btn" data-btn="siri" data-tip="Siri"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="6.3"/><path d="M6.5 10.4c1.35-2.4 2.75 2.4 4.1 0 1.15-2 2-.4 2.9 0"/></svg></button>
+      </div>
+      <div class="hub-pill">
+        <button type="button" class="hub-btn" data-btn="select" data-tip="Select (Enter)"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="10" cy="10" r="6.4"/><circle cx="10" cy="10" r="3.1"/></svg></button>
+        <button type="button" class="hub-btn" data-btn="up" data-tip="Up (↑)"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="6.4"/><path d="M10 13.1V7"/><path d="M7.4 9.5 10 6.9l2.6 2.6"/></svg></button>
+        <button type="button" class="hub-btn" data-btn="down" data-tip="Down (↓)"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="6.4"/><path d="M10 6.9v6.1"/><path d="M7.4 10.5 10 13.1l2.6-2.6"/></svg></button>
+        <button type="button" class="hub-btn" data-btn="left" data-tip="Left (←)"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="6.4"/><path d="M13.1 10H7"/><path d="M9.5 7.4 6.9 10l2.6 2.6"/></svg></button>
+        <button type="button" class="hub-btn" data-btn="right" data-tip="Right (→)"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="6.4"/><path d="M6.9 10h6.1"/><path d="M10.5 7.4 13.1 10l-2.6 2.6"/></svg></button>
+      </div>`
+          : isAndroid
+            ? `<div class="hub-pill">
+        <button type="button" class="hub-btn" data-btn="back" data-tip="Back"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12.4 4.8 7.2 10l5.2 5.2"/></svg></button>
+        <button type="button" class="hub-btn" data-btn="home" data-tip="Home"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65"><circle cx="10" cy="10" r="5.1"/></svg></button>
+        <button type="button" class="hub-btn" data-btn="recents" data-tip="Recents"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"><rect x="5" y="5" width="10" height="10" rx="2"/></svg></button>
+        <button type="button" class="hub-btn" data-action="screenshot" data-tip="Screenshot">${SVG_SCREENSHOT}</button>
+      </div>
+      <div class="hub-pill">
+        <button type="button" class="hub-btn" id="btn-rotate" data-tip="Rotate">${SVG_ROTATE}</button>
+        <span class="sep"></span>
+        <button type="button" class="hub-btn" data-btn="power" data-tip="Power"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M10 3.5v6"/><path d="M6.4 5.6a5.8 5.8 0 1 0 7.2 0"/></svg></button>
+        <button type="button" class="hub-btn" data-btn="volume_down" data-tip="Volume Down"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 7.8h3l4-3.4v11.2l-4-3.4h-3V7.8Z"/><path d="M13.2 10h3.6"/></svg></button>
+        <button type="button" class="hub-btn" data-btn="volume_up" data-tip="Volume Up"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 7.8h3l4-3.4v11.2l-4-3.4h-3V7.8Z"/><path d="M13 10h3.8M14.9 8.1v3.8"/></svg></button>
+      </div>`
+            : `<div class="hub-pill">
+        <button type="button" class="hub-btn" data-btn="home" data-tip="Home">${SVG_HOME_GRID}</button>
+        <button type="button" class="hub-btn" data-action="screenshot" data-tip="Screenshot">${SVG_SCREENSHOT}</button>
+        <button type="button" class="hub-btn" data-btn="app_switcher" data-tip="App Switcher"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="6.25" y="4.25" width="7.5" height="11.5" rx="1.8"/><path d="M3.5 6.75v6.5"/><path d="M16.5 6.75v6.5"/></svg></button>
+      </div>
+      <div class="hub-pill${isFoldable ? '' : ' solo'}">
+        <button type="button" class="hub-btn" id="btn-rotate" data-tip="Rotate">${SVG_ROTATE}</button>
+        ${
+          isFoldable
+            ? `<span class="sep"></span>
+        <button type="button" class="hub-btn duo-pose" data-pose="0" data-tip="Closed"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path fill="currentColor" fill-opacity="0.22" d="M6 4.4C6 4.07 6.27 3.8 6.6 3.8h5c1.38 0 2.5 1.12 2.5 2.5v7.4c0 1.38-1.12 2.5-2.5 2.5h-5a.6.6 0 0 1-.6-.6V4.4Z"/><circle cx="11.6" cy="6.4" r="0.85" fill="currentColor" stroke="none"/><path d="M8.3 14.2h3.2" stroke-width="1.35"/></svg></button>
+        <button type="button" class="hub-btn duo-pose" data-pose="120" data-tip="Partially Open"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path fill="currentColor" fill-opacity="0.25" d="M3.4 5.5c0-.8.72-1.36 1.5-1.18L10 5.45l5.1-1.13c.78-.18 1.5.38 1.5 1.18v9c0 .8-.72 1.36-1.5 1.18L10 14.55l-5.1 1.13c-.78.18-1.5-.38-1.5-1.18v-9Z"/></svg></button>
+        <button type="button" class="hub-btn duo-pose pose-active" data-pose="180" data-tip="Open"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2.9" y="4.5" width="14.2" height="11" rx="2.3" fill="currentColor" fill-opacity="0.24"/><path d="M7.9 13.5h4.2" stroke-width="1.3"/></svg></button>`
+            : ''
+        }
+      </div>`
+      }
     </div>
-    <span class="bar-sep"></span>
-    <button type="button" class="deck-btn" data-btn="menu" title="Back (Esc)">Back</button>
-    <button type="button" class="deck-btn" data-btn="home" title="TV / Home">TV</button>
-    <button type="button" class="deck-btn" data-btn="play_pause" title="Play / Pause (Space)">Play</button>
-    <button type="button" class="deck-btn" data-btn="siri" title="Siri">Siri</button>
-    <span class="bar-sep"></span>
-    <button type="button" class="deck-btn" data-action="keyboard">Type</button>`
-        : isAndroid
-          ? `<button type="button" class="deck-btn" data-btn="back">Back</button>
-    <button type="button" class="deck-btn" data-btn="home">Home</button>
-    <button type="button" class="deck-btn" data-btn="recents">Recents</button>
-    <span class="bar-sep"></span>
-    <button type="button" class="deck-btn" id="btn-rotate">Rotate</button>
-    <button type="button" class="deck-btn" data-btn="power">Power</button>
-    <button type="button" class="deck-btn" data-btn="volume_down">Vol−</button>
-    <button type="button" class="deck-btn" data-btn="volume_up">Vol+</button>
-    <span class="bar-sep"></span>
-    <button type="button" class="deck-btn" data-action="keyboard">Type</button>`
-          : `<button type="button" class="deck-btn" data-btn="home">Home</button>
-    <button type="button" class="deck-btn" data-btn="app_switcher">Switcher</button>
-    <button type="button" class="deck-btn" id="btn-rotate">Rotate</button>
-    <span class="bar-sep"></span>
-    <button type="button" class="deck-btn" data-btn="lock">Lock</button>
-    <button type="button" class="deck-btn" data-btn="siri">Siri</button>
-    <span class="bar-sep"></span>
-    <button type="button" class="deck-btn" data-action="keyboard">Type</button>`
-    }
-  </footer>
+  </main>
 
 <script>
 const CFG = ${configJson};
@@ -316,7 +350,9 @@ const foldCreaseEl = document.getElementById('fold-crease');
 const kbdPopEl = document.getElementById('kbd-pop');
 const typeInputEl = document.getElementById('type-input');
 const btnAppearance = document.getElementById('btn-appearance');
-const duoStrip = document.getElementById('duo-strip');
+const btnMore = document.getElementById('btn-more');
+const morePop = document.getElementById('more-pop');
+const duoPoseBtns = Array.from(document.querySelectorAll('.duo-pose'));
 
 let pollTimer = null;
 let pollInFlight = false;
@@ -424,9 +460,8 @@ function applyRotationLayout() {
   const swap = totalDeg === 90 || totalDeg === 270;
   const targetW = swap ? nh : nw;
   const targetH = swap ? nw : nh;
-  const duoReserve = duoStrip ? (duoStrip.offsetHeight || 34) + 16 : 0;
-  const maxW = Math.max(180, bezelWrap.clientWidth - (CFG.isTv ? 16 : 22));
-  const maxH = Math.max(160, bezelWrap.clientHeight - (CFG.isTv ? 24 : 22) - duoReserve);
+  const maxW = Math.max(180, bezelWrap.clientWidth - (CFG.isTv ? 16 : 20));
+  const maxH = Math.max(160, bezelWrap.clientHeight - (CFG.isTv ? 22 : 20));
   const scale = Math.min(maxW / targetW, maxH / targetH);
   const dispW = Math.max(1, Math.floor(targetW * scale));
   const dispH = Math.max(1, Math.floor(targetH * scale));
@@ -440,7 +475,6 @@ function applyRotationLayout() {
 }
 img.addEventListener('load', applyRotationLayout);
 window.addEventListener('resize', applyRotationLayout);
-// Detect live MJPEG resolution changes when iPhone Duo folds/unfolds between outer & inner displays.
 setInterval(() => {
   if (img.naturalWidth && (img.naturalWidth !== lastNatW || img.naturalHeight !== lastNatH)) {
     applyRotationLayout();
@@ -492,6 +526,7 @@ function interpolateSwipe(p1, p2, steps) {
 
 let drag = null;
 img.addEventListener('pointerdown', (ev) => {
+  if (morePop) morePop.classList.remove('show');
   if (ev.button !== 0 || CFG.isTv) return;
   const pt = normCoords(ev);
   if (!pt) return;
@@ -544,8 +579,9 @@ img.addEventListener('wheel', (ev) => {
 
 for (const btn of document.querySelectorAll('[data-btn]')) {
   btn.addEventListener('click', () => {
+    if (morePop) morePop.classList.remove('show');
     const name = btn.getAttribute('data-btn');
-    toast(name);
+    toast(btn.getAttribute('data-tip') || name);
     void sendInput({ action: 'button', name });
   });
 }
@@ -559,7 +595,6 @@ if (rotateBtn) {
     if (ok) {
       orientation = next;
       rotateBtn.classList.toggle('active', next !== 'portrait');
-      rotateBtn.textContent = next === 'portrait' ? 'Rotate' : 'Portrait';
       applyRotationLayout();
     }
   });
@@ -571,23 +606,21 @@ function updateHingeUI(deg) {
   hingeAngle = Math.round(Math.max(0, Math.min(180, Number(deg) || 0)));
   if (hingeSlider) hingeSlider.value = String(hingeAngle);
   if (hingeDeg) hingeDeg.textContent = hingeAngle + '°';
-  if (duoStrip) {
-    for (const b of duoStrip.querySelectorAll('.pose-btn')) {
-      const p = Number(b.getAttribute('data-pose'));
-      b.classList.toggle('active', (p === 0 && hingeAngle <= 15) || (p === 120 && hingeAngle > 15 && hingeAngle < 165) || (p === 180 && hingeAngle >= 165));
-    }
+  for (const b of duoPoseBtns) {
+    const p = Number(b.getAttribute('data-pose'));
+    b.classList.toggle('pose-active', (p === 0 && hingeAngle <= 15) || (p === 120 && hingeAngle > 15 && hingeAngle < 165) || (p === 180 && hingeAngle >= 165));
   }
   foldCreaseEl.classList.toggle('show', Boolean(CFG.isFoldable && hingeAngle > 15 && hingeAngle < 165));
 }
-if (duoStrip && hingeSlider) {
-  for (const b of duoStrip.querySelectorAll('.pose-btn')) {
-    b.addEventListener('click', async () => {
-      const deg = Number(b.getAttribute('data-pose'));
-      updateHingeUI(deg);
-      toast(deg <= 15 ? 'Closed (0°)' : deg >= 165 ? 'Open (180°)' : 'Folded (' + deg + '°)');
-      await sendInput({ action: 'fold', angle: deg });
-    });
-  }
+for (const b of duoPoseBtns) {
+  b.addEventListener('click', async () => {
+    const deg = Number(b.getAttribute('data-pose'));
+    updateHingeUI(deg);
+    toast(deg <= 15 ? 'Closed (0°)' : deg >= 165 ? 'Open (180°)' : 'Partially Open (' + deg + '°)');
+    await sendInput({ action: 'fold', angle: deg });
+  });
+}
+if (hingeSlider) {
   hingeSlider.addEventListener('input', () => updateHingeUI(Number(hingeSlider.value)));
   hingeSlider.addEventListener('change', async () => {
     const deg = Number(hingeSlider.value);
@@ -607,13 +640,30 @@ btnAppearance.addEventListener('click', async () => {
   }
 });
 
-document.getElementById('btn-shot').addEventListener('click', () => {
-  const a = document.createElement('a');
-  a.href = CFG.basePath + '/frame.png?t=' + Date.now();
-  a.download = CFG.name.replace(/[^a-zA-Z0-9_-]+/g, '-') + '.png';
-  a.click();
-  toast('Downloading screenshot…');
-});
+for (const btn of document.querySelectorAll('[data-action="screenshot"]')) {
+  btn.addEventListener('click', () => {
+    const a = document.createElement('a');
+    a.href = CFG.basePath + '/frame.png?t=' + Date.now();
+    a.download = CFG.name.replace(/[^a-zA-Z0-9_-]+/g, '-') + '.png';
+    a.click();
+    toast('Downloading screenshot…');
+  });
+}
+
+if (btnMore && morePop) {
+  btnMore.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    const show = !morePop.classList.contains('show');
+    morePop.classList.toggle('show', show);
+    btnMore.classList.toggle('active', show);
+  });
+  document.addEventListener('click', (ev) => {
+    if (!morePop.contains(ev.target) && ev.target !== btnMore) {
+      morePop.classList.remove('show');
+      btnMore.classList.remove('active');
+    }
+  });
+}
 
 for (const btn of document.querySelectorAll('[data-action="keyboard"]')) {
   btn.addEventListener('click', () => {

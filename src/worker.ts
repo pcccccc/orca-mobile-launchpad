@@ -1138,7 +1138,8 @@ export default function activate(orca: OrcaWorkerApi): void {
   async function openRemotePreview(
     workspace: WorkspaceInfo,
     dest: Destination,
-    existingBackend?: RemoteBackend
+    existingBackend?: RemoteBackend,
+    openPanel = true
   ): Promise<{ attached: boolean; previewUrl?: string; message?: string }> {
     const env = workspace.environment!
     const backend = existingBackend ?? (await remoteManager.resolve(env).catch(() => null))
@@ -1161,10 +1162,12 @@ export default function activate(orca: OrcaWorkerApi): void {
         workspaceId: workspace.id
       })
       orca.panels.post('preview.changed', nextState)
-      // Open the native Device Preview panel directly inside this local Orca window's right sidebar.
-      const opened = await openPluginPanel('preview')
-      if (!opened.opened && opened.message) {
-        orca.log(`openPluginPanel(preview): ${opened.message}`)
+      if (openPanel) {
+        // Open the native Device Preview panel directly inside this local Orca window's right sidebar.
+        const opened = await openPluginPanel('preview')
+        if (!opened.opened && opened.message) {
+          orca.log(`openPluginPanel(preview): ${opened.message}`)
+        }
       }
       return {
         attached: true,
@@ -1176,8 +1179,51 @@ export default function activate(orca: OrcaWorkerApi): void {
       device: dest.udid,
       workspaceId: workspace.id,
       envId: env.id,
-      focus: true
+      focus: openPanel
     })
+  }
+
+  let autoAttachInFlight: Promise<void> | null = null
+  async function autoAttachRunningPreview(): Promise<void> {
+    if (previewPump.state().active) return
+    if (autoAttachInFlight) return autoAttachInFlight
+    autoAttachInFlight = (async () => {
+      for (const [otherKey, otherRun] of runs.entries()) {
+        if (
+          (isActive(otherRun.phase) || otherRun.phase === 'running') &&
+          otherRun.destinationUdid &&
+          otherRun.destinationKind &&
+          otherRun.platform &&
+          supportsEmulatorPreview({
+            platform: otherRun.platform,
+            kind: otherRun.destinationKind,
+            udid: otherRun.destinationUdid,
+            name: otherRun.destinationName ?? otherRun.destinationUdid,
+            osFamily: otherRun.destinationOsFamily
+          })
+        ) {
+          const otherWs = runWorkspaces.get(otherKey)
+          if (otherWs?.environment) {
+            await openRemotePreview(
+              otherWs,
+              {
+                platform: otherRun.platform,
+                kind: otherRun.destinationKind,
+                udid: otherRun.destinationUdid,
+                name: otherRun.destinationName ?? otherRun.destinationUdid,
+                ...(otherRun.destinationOsFamily ? { osFamily: otherRun.destinationOsFamily } : {})
+              },
+              undefined,
+              false
+            ).catch(() => undefined)
+            break
+          }
+        }
+      }
+    })().finally(() => {
+      autoAttachInFlight = null
+    })
+    return autoAttachInFlight
   }
 
   async function openPreview(udid?: string, runKey?: string): Promise<{ attached: boolean; previewUrl?: string; message?: string }> {
@@ -1392,7 +1438,13 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   orca.panels.handle('preview.open', async (input) => openPreview(input?.udid, input?.key))
   orca.panels.handle('preview.state', () => toJson(previewPump.state()))
-  orca.panels.handle('preview.subscribe', (input, ctx) => toJson(previewPump.subscribe(ctx.panel.id, Boolean(input?.active))))
+  orca.panels.handle('preview.subscribe', async (input, ctx) => {
+    const active = Boolean(input?.active)
+    if (active && !previewPump.state().active) {
+      await autoAttachRunningPreview().catch(() => undefined)
+    }
+    return toJson(previewPump.subscribe(ctx.panel.id, active))
+  })
   orca.panels.handle('preview.frame', async (input) => toJson(await previewPump.nextFrame(input ?? {})))
   orca.panels.handle('preview.input', async (input) => toJson(await previewPump.sendInput(input ?? {})))
 
