@@ -1,6 +1,9 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { assert, test } from 'orca/testing'
 import type { Device } from '../types'
-import { availableDevice, chooseDestination } from './index'
+import { availableDevice, chooseDestination, listTargets } from './index'
 
 const sim: Device = { platform: 'ios', kind: 'simulator', udid: 'A', name: 'iPhone 18', state: 'booted', os: '27.0' }
 const shutSim: Device = { ...sim, udid: 'B', name: 'iPhone 17', state: 'shutdown' }
@@ -32,4 +35,43 @@ test('the worktree destination first, then the last used one, then the first sen
   const mixed = [...devices, tvSim]
   assert.equal(chooseDestination('ios', mixed, 'ribbonworm', sim, sim, 'AngelLiveTVOS'), tvSim)
   assert.equal(chooseDestination('ios', mixed, 'ribbonworm', tvSim, tvSim, 'AngelLive'), sim)
+})
+
+test('listTargets discovers iOS workspace schemes from disk without invoking xcodebuild', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'launchpad-schemes-'))
+  try {
+    const ws = join(root, 'App.xcworkspace')
+    const iosProj = join(root, 'iOS', 'App.xcodeproj')
+    const tvProj = join(root, 'TV', 'AppTV.xcodeproj')
+    await mkdir(ws, { recursive: true })
+    await mkdir(join(iosProj, 'xcshareddata', 'xcschemes'), { recursive: true })
+    await mkdir(join(tvProj, 'xcshareddata', 'xcschemes'), { recursive: true })
+    await writeFile(
+      join(ws, 'contents.xcworkspacedata'),
+      `<?xml version="1.0" encoding="UTF-8"?>
+<Workspace version="1.0">
+  <FileRef location="group:iOS/App.xcodeproj"></FileRef>
+  <FileRef location="group:TV/AppTV.xcodeproj"></FileRef>
+</Workspace>`
+    )
+    await writeFile(
+      join(iosProj, 'xcshareddata', 'xcschemes', 'App.xcscheme'),
+      '<Scheme><BuildableReference BuildableName="App.app"/></Scheme>'
+    )
+    await writeFile(
+      join(iosProj, 'xcshareddata', 'xcschemes', 'AppKit.xcscheme'),
+      '<Scheme><BuildableReference BuildableName="AppKit.framework"/></Scheme>'
+    )
+    await writeFile(
+      join(tvProj, 'xcshareddata', 'xcschemes', 'AppTV.xcscheme'),
+      '<Scheme><BuildableReference BuildableName="AppTV.app"/></Scheme>'
+    )
+    const result = await listTargets('ios', ws)
+    assert.deepEqual(result, {
+      schemes: ['App', 'AppKit', 'AppTV'],
+      appSchemes: ['App', 'AppTV']
+    })
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })

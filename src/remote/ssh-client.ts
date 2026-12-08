@@ -205,33 +205,48 @@ done
     const script = `
 PROJ=${qProj}
 DIR=${qDir}
-printf '===XCODEBUILD===\\n'
-xcrun xcodebuild -list -json ${flag} "$PROJ" 2>/dev/null || true
-printf '\\n===APP_SCHEMES===\\n'
 containers=("$PROJ")
 if [[ "$PROJ" == *.xcworkspace ]] && [ -f "$PROJ/contents.xcworkspacedata" ]; then
   while IFS= read -r rel; do
     [ -n "$rel" ] && containers+=("$DIR/$rel")
   done < <(grep -oE 'location[[:space:]]*=[[:space:]]*"(group|container):[^"]+\\.xcodeproj"' "$PROJ/contents.xcworkspacedata" | sed -E 's/.*"[^:]+:([^"]+)"/\\1/')
 fi
+all_schemes=()
+app_schemes=()
 for c in "\${containers[@]}"; do
   for sd in "$c/xcshareddata/xcschemes" "$c"/xcuserdata/*/xcschemes; do
     [ -d "$sd" ] || continue
     for f in "$sd"/*.xcscheme; do
       [ -f "$f" ] || continue
+      name=$(basename "$f" .xcscheme)
+      all_schemes+=("$name")
       if grep -qE 'BuildableName[[:space:]]*=[[:space:]]*"[^"]+\\.app"' "$f" 2>/dev/null; then
-        basename "$f" .xcscheme
+        app_schemes+=("$name")
       fi
     done
   done
 done
+printf '===DISK_SCHEMES===\\n'
+for s in "\${all_schemes[@]}"; do printf '%s\\n' "$s"; done
+printf '===APP_SCHEMES===\\n'
+for s in "\${app_schemes[@]}"; do printf '%s\\n' "$s"; done
+printf '===XCODEBUILD===\\n'
+if [ "\${#app_schemes[@]}" -eq 0 ]; then
+  xcrun xcodebuild -list -json ${flag} "$PROJ" 2>/dev/null || true
+fi
 `
-    const { stdout } = await this.runRemote(script, 90_000)
-    const [listPart = '', appPart = ''] = stdout.split('===APP_SCHEMES===')
-    const jsonText = listPart.replace(/^[\s\S]*?===XCODEBUILD===\n?/, '')
-    const schemes = parseSchemes(jsonText)
+    const { stdout } = await this.runRemote(script, 30_000)
+    const [diskPart = '', afterDisk = ''] = stdout.split('===APP_SCHEMES===')
+    const [appPart = '', listPart = ''] = afterDisk.split('===XCODEBUILD===')
+    const diskSchemes = diskPart
+      .replace(/^[\s\S]*?===DISK_SCHEMES===\n?/, '')
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean)
     const appSchemes = [...new Set(appPart.split('\n').map((l) => l.trim()).filter(Boolean))].sort()
-    // Ensure XML check aligns with local parser even if regex had false positives.
+    const jsonText = listPart.trim()
+    const listedSchemes = jsonText.startsWith('{') ? parseSchemes(jsonText) : []
+    const schemes = [...new Set([...diskSchemes, ...listedSchemes])].sort()
     return { schemes, appSchemes }
   }
 

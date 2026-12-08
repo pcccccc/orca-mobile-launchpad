@@ -10,8 +10,10 @@ import {
   schemeBuildsApp,
   summarizeCrash,
   parseDevicectlDevices,
+  parsePbxprojTargets,
   parseSchemes,
   parseSimctlDevices,
+  parseWorkspaceProjects,
   preferredDestination,
   preferredScheme
 } from './ios-parse'
@@ -319,4 +321,44 @@ test('iOS RUN_SCRIPT diagnose_device_err maps real devicectl errors cleanly', ()
   assert.match(runCase('ERROR: Developer Mode is disabled on this device.'), /Developer Mode is off/i)
   assert.match(runCase('ERROR: The application could not be verified. Untrusted developer.'), /signing or developer certificate/i)
   assert.match(runCase('ERROR: Command timeout of 180.0 seconds exceeded.'), /Could not reach the device/i)
+})
+
+test('parseWorkspaceProjects resolves flat, grouped, and absolute .xcodeproj references', () => {
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<Workspace version="1.0">
+  <FileRef location="group:iOS/AngelLive.xcodeproj"></FileRef>
+  <Group location="group:Apps" name="Apps">
+    <FileRef location="group:TV/AngelLiveTVOS.xcodeproj"/>
+    <FileRef location="container:macOS/AngelLiveMacOS.xcodeproj"/>
+  </Group>
+  <FileRef location="absolute:/opt/Shared/Extra.xcodeproj"/>
+  <FileRef location="group:Shared/AngelLiveCore"/>
+</Workspace>`
+  assert.deepEqual(parseWorkspaceProjects(xml, '/repo/AngelLive.xcworkspace'), [
+    '/repo/iOS/AngelLive.xcodeproj',
+    '/repo/Apps/TV/AngelLiveTVOS.xcodeproj',
+    '/repo/macOS/AngelLiveMacOS.xcodeproj',
+    '/opt/Shared/Extra.xcodeproj'
+  ])
+})
+
+test('parsePbxprojTargets extracts native app and library targets', () => {
+  const pbx = `
+/* Begin PBXNativeTarget section */
+		AA01 /* AngelLive */ = {
+			isa = PBXNativeTarget;
+			name = "AngelLive";
+			productType = "com.apple.product-type.application";
+		};
+		AA02 /* AngelLiveKit */ = {
+			isa = PBXNativeTarget;
+			name = AngelLiveKit;
+			productType = "com.apple.product-type.framework";
+		};
+/* End PBXNativeTarget section */
+`
+  assert.deepEqual(parsePbxprojTargets(pbx), {
+    schemes: ['AngelLive', 'AngelLiveKit'],
+    appSchemes: ['AngelLive']
+  })
 })

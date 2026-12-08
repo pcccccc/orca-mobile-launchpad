@@ -93,8 +93,8 @@
     overflow-x: hidden;
   }
 
-  .stack { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
-  .section { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+  .stack { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+  .section { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 
   /* Section eyebrow — restrained uppercase tracking */
   .eyebrow-row {
@@ -119,6 +119,14 @@
     box-shadow: inset 0 0 0 0.5px var(--line);
     display: flex; flex-direction: column;
     min-width: 0; max-width: 100%;
+  }
+  html.light .card,
+  html.light .disclosure,
+  html.light .list-frame {
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), inset 0 0 0 0.5px var(--line);
+  }
+  .card.is-launch {
+    position: relative; z-index: 20;
   }
   .card.is-danger {
     box-shadow: inset 0 0 0 0.5px var(--danger-line);
@@ -164,11 +172,11 @@
   }
   .target-wrap {
     position: relative; display: inline-flex; align-items: center;
-    min-width: 0; max-width: 100%; margin-left: -6px;
+    min-width: 0; max-width: 100%; margin: 0 -4px 0 -6px;
   }
   .target-btn {
-    min-width: 0; max-width: 100%; height: 24px; padding: 0 6px;
-    border-radius: 7px; gap: 4px;
+    min-width: 0; max-width: 100%; height: 24px; padding: 0 5px 0 6px;
+    border-radius: 7px; gap: 3px;
     font-size: 14.5px; font-weight: 600; line-height: 1;
     letter-spacing: -0.015em; color: var(--ink);
   }
@@ -177,15 +185,25 @@
   .target-btn-label {
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;
   }
-  .target-btn svg { width: 13px; height: 13px; color: var(--ink-3); flex-shrink: 0; transition: transform 160ms ease; }
-  .target-btn.open svg { transform: rotate(180deg); }
+  .target-btn svg { width: 13px; height: 13px; color: var(--ink-3); flex-shrink: 0; transform: translateY(0.5px); transition: transform 160ms ease; }
+  .target-btn.open svg { transform: translateY(0.5px) rotate(180deg); }
+  @keyframes popIn {
+    from { opacity: 0.92; transform: translateY(-2px) scale(0.985); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+  @keyframes spin {
+    to { transform: rotate(360deg); }
+  }
+  .is-spinning svg { animation: spin 700ms linear infinite; }
   .target-menu {
     position: absolute; top: calc(100% + 6px); left: 0; z-index: 45;
     width: 248px; max-width: calc(100vw - 64px);
-    padding: 4px; border-radius: 11px;
-    background: #242428;
-    box-shadow: inset 0 0 0 0.5px var(--line-strong), 0 12px 32px rgba(0, 0, 0, 0.5);
+    padding: 5px; border-radius: 12px;
+    background: #26262b;
+    box-shadow: inset 0 0 0 0.5px var(--line-strong), 0 14px 36px rgba(0, 0, 0, 0.58);
     display: flex; flex-direction: column; gap: 2px;
+    transform-origin: top left;
+    animation: popIn 100ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
   }
   html.light .target-menu {
     background: var(--surface);
@@ -259,6 +277,7 @@
   }
   .config-wrap {
     position: relative; display: inline-flex; align-items: center; flex-shrink: 0;
+    margin-top: 1px;
   }
   .config-chip {
     display: inline-flex; align-items: center; justify-content: center; gap: 3px;
@@ -292,9 +311,11 @@
   .config-menu {
     position: absolute; top: calc(100% + 6px); left: 0; z-index: 40;
     min-width: 128px; padding: 4px; border-radius: 10px;
-    background: #242428;
-    box-shadow: inset 0 0 0 0.5px var(--line-strong), 0 10px 28px rgba(0, 0, 0, 0.48);
+    background: #26262b;
+    box-shadow: inset 0 0 0 0.5px var(--line-strong), 0 12px 32px rgba(0, 0, 0, 0.56);
     display: flex; flex-direction: column; gap: 1px;
+    transform-origin: top left;
+    animation: popIn 100ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
   }
   html.light .config-menu {
     background: var(--surface);
@@ -342,8 +363,8 @@
 
   /* Two-column Key-Value metadata — flush left muted label, flush right value, NO colons, NO box */
   .kv-list {
-    display: flex; flex-direction: column; gap: 8px;
-    margin-top: 18px;
+    display: flex; flex-direction: column; gap: 7px;
+    margin-top: 14px;
   }
   .kv-row {
     display: flex; align-items: center; justify-content: space-between; gap: 16px;
@@ -368,7 +389,7 @@
 
   /* Single faint hairline divider separating logical sections */
   .hairline {
-    height: 1px; background: var(--divider); margin: 16px 0;
+    height: 1px; background: var(--divider); margin: 14px 0;
     transform: scaleY(0.5); transform-origin: center;
   }
 
@@ -392,6 +413,12 @@
   .actions-end { margin-left: auto; }
   @media (max-width: 400px) {
     .card { padding: 16px; border-radius: 14px; }
+    .disclosure { border-radius: 14px; }
+    .disclosure-head { padding: 14px 16px; }
+    .disclosure-body { padding: 14px 16px 16px; }
+    .list-frame { border-radius: 14px; padding: 5px; }
+    .list-row { border-radius: 9px; padding: 8px 11px; }
+    .notice { border-radius: 14px; padding: 14px 16px; }
     .actions-row { gap: 6px; }
   }
 
@@ -410,6 +437,13 @@
     box-shadow: inset 0 0 0 0.5px var(--line-strong);
   }
   .btn-secondary:hover:not(:disabled) { background: var(--surface-hover); }
+  html.light .section > div > .btn-secondary {
+    background: var(--surface);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), inset 0 0 0 0.5px var(--line-strong);
+  }
+  html.light .section > div > .btn-secondary:hover:not(:disabled) {
+    background: var(--surface-hover);
+  }
 
   .btn-ghost {
     color: var(--ink-2); padding: 0 9px;
@@ -453,10 +487,10 @@
 
   /* Launch Controls Row inside active project card */
   .launch-controls {
-    display: flex; align-items: center; gap: 8px; margin-top: 16px;
+    display: flex; align-items: center; gap: 8px; margin-top: 14px;
   }
   .dest-chip {
-    flex: 1; min-width: 0; height: 34px; padding: 0 11px; border-radius: 8px;
+    flex: 1; min-width: 0; height: 34px; padding: 0 11px 0 12px; border-radius: 8px;
     background: var(--surface-subtle);
     box-shadow: inset 0 0 0 0.5px var(--line-strong);
     justify-content: space-between; gap: 8px;
@@ -548,6 +582,7 @@
   .seg-row {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
   }
+  .seg-row .icon-btn.ghost { width: 32px; height: 32px; }
   .seg-track {
     display: inline-flex; align-items: center; gap: 2px;
     padding: 3px; border-radius: 10px;
@@ -566,21 +601,24 @@
   html.light .seg-btn.active { box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), inset 0 0 0 0.5px var(--line); }
   .seg-count { font-size: 11px; line-height: 1; color: var(--ink-3); font-variant-numeric: tabular-nums; margin-left: 3px; }
 
-  /* Concentric Device List: outer 12px - 4px pad = 8px item */
+  /* Concentric Device List: outer 16px - 6px pad = 10px item; 6px + 14px = 20px left rail */
   .list-frame {
     background: var(--surface);
-    border-radius: 12px; padding: 4px;
+    border-radius: 16px; padding: 6px;
     box-shadow: inset 0 0 0 0.5px var(--line);
     display: flex; flex-direction: column; gap: 2px;
   }
   .list-row {
     width: 100%; justify-content: space-between; align-items: center;
-    padding: 8px 10px; border-radius: 8px; text-align: left;
+    padding: 8px 14px; border-radius: 10px; text-align: left;
   }
   .list-row:hover { background: var(--surface-hover); }
   .list-row.selected { background: var(--surface-active); }
-  .list-row.is-unavailable { opacity: 0.58; }
-  .list-row.is-unavailable .list-row-desc.is-warn { color: var(--warn); }
+  .list-row.is-unavailable { opacity: 1; }
+  .list-row.is-unavailable .icon-tile,
+  .list-row.is-unavailable .list-row-title { opacity: 0.54; }
+  .list-row.is-unavailable .list-row-desc:not(.is-warn) { opacity: 0.65; }
+  .list-row.is-unavailable .list-row-desc.is-warn { color: var(--warn); opacity: 0.92; }
   .list-row-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
   .list-row-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
   .list-row-title {
@@ -593,45 +631,84 @@
   }
   .list-row-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; color: var(--accent); }
 
-  /* Collapsible Build Settings (Topinspo Proximity: 6px label->input, 14px between groups) */
+  /* Collapsible Build Settings — exact 16px radius & 20px left/right rail matching .card */
   .disclosure {
-    background: var(--surface); border-radius: 14px;
+    background: var(--surface); border-radius: 16px;
     box-shadow: inset 0 0 0 0.5px var(--line);
     overflow: hidden;
   }
   .disclosure-head {
-    width: 100%; justify-content: space-between; padding: 13px 16px;
+    width: 100%; justify-content: space-between; padding: 15px 20px;
     border-radius: 0; line-height: 1;
   }
   .disclosure-head:hover { background: var(--surface-subtle); }
-  .disclosure-title { font-size: 12.5px; font-weight: 600; line-height: 1.2; color: var(--ink); }
+  .disclosure-head:active { transform: none; }
+  .disclosure.open .disclosure-head {
+    box-shadow: inset 0 -0.5px 0 var(--divider);
+  }
+  .disclosure-title { font-size: 13px; font-weight: 600; line-height: 1.2; letter-spacing: -0.01em; color: var(--ink); }
   .disclosure-summary {
     font-size: 11.5px; line-height: 1.2; color: var(--ink-3); margin-left: auto; margin-right: 8px;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 60%;
+    transition: opacity 120ms ease;
   }
+  .disclosure.open .disclosure-summary { opacity: 0; pointer-events: none; }
   .disclosure-body {
     display: none; flex-direction: column; gap: 14px;
-    padding: 4px 16px 16px;
+    padding: 16px 20px 20px;
   }
   .disclosure.open .disclosure-body { display: flex; }
   .disclosure.open .disclosure-chevron { transform: rotate(180deg); }
   .disclosure-chevron { color: var(--ink-3); transition: transform 150ms ease; flex-shrink: 0; }
 
-  .field { display: flex; flex-direction: column; gap: 6px; }
-  .field-label { font-size: 11.5px; font-weight: 500; color: var(--ink-2); }
-  .field-row { display: flex; align-items: center; gap: 6px; }
+  .field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .field-label { font-size: 11.5px; font-weight: 500; line-height: 1.2; color: var(--ink-3); }
+  .field-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .field-action {
+    width: 34px; height: 34px; flex-shrink: 0;
+    box-shadow: inset 0 0 0 0.5px var(--line-strong);
+  }
+  .select-wrap {
+    position: relative; flex: 1; min-width: 0; display: flex; align-items: center;
+  }
+  .select-chev {
+    position: absolute; right: 11px; top: 50%; transform: translateY(-50%);
+    width: 14px; height: 14px; color: var(--ink-3); pointer-events: none;
+    transition: color 110ms ease;
+  }
+  .select-wrap:hover .select-chev { color: var(--ink-2); }
   select, input[type="text"], input[type="password"] {
-    width: 100%; height: 32px; padding: 0 10px; border-radius: 8px;
+    appearance: none; -webkit-appearance: none;
+    width: 100%; height: 34px; padding: 0 12px; border-radius: 8px;
     background: var(--surface-subtle); color: var(--ink);
     border: none; box-shadow: inset 0 0 0 0.5px var(--line-strong);
-    font: 12.5px/1 var(--sans); outline: none;
+    font: 12.5px/1.3 var(--sans); outline: none;
     user-select: text; -webkit-user-select: text;
+    transition-property: background-color, box-shadow, opacity;
+    transition-duration: 110ms; transition-timing-function: ease-out;
   }
-  select:focus, input:focus { box-shadow: inset 0 0 0 1px var(--accent); }
+  select {
+    padding: 0 34px 0 12px; cursor: pointer;
+    text-overflow: ellipsis; white-space: nowrap; overflow: hidden;
+  }
+  select:hover:not(:disabled),
+  input[type="text"]:hover:not(:disabled),
+  input[type="password"]:hover:not(:disabled) {
+    background: var(--surface-hover);
+  }
+  select:disabled, input:disabled { opacity: 0.55; cursor: default; }
+  select:focus, input[type="text"]:focus, input[type="password"]:focus {
+    box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 2px rgba(10, 132, 255, 0.20);
+  }
+  html.light select:focus,
+  html.light input[type="text"]:focus,
+  html.light input[type="password"]:focus {
+    box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 2px rgba(0, 122, 255, 0.16);
+  }
 
   /* Restrained Tint & Shade Alerts (8% tint + 0.5px matching hairline, ZERO thick left stripes) */
   .notice {
-    border-radius: 12px; padding: 14px 16px;
+    border-radius: 16px; padding: 16px 20px;
     display: flex; flex-direction: column; gap: 10px;
     font-size: 12px; line-height: 1.5;
   }
@@ -723,6 +800,8 @@ let schemes = null;
 let appSchemes = [];
 let configurations = null;
 let schemesError = null;
+let schemesLoading = false;
+let devicesLoading = false;
 let busy = null;
 let errorMsg = null;
 let previewNotice = null;
@@ -768,6 +847,7 @@ const ICO = {
   play: '<svg class="icon-play" viewBox="0 0 16 16" fill="currentColor"><path d="M4.5 3.3a.65.65 0 0 1 1-.55l7.25 4.7a.65.65 0 0 1 0 1.1L5.5 13.25a.65.65 0 0 1-1-.55V3.3Z"/></svg>',
   refresh: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.25 8a5.25 5.25 0 1 1-1.38-3.55"/><path d="M13.25 2.75v2.5h-2.5"/></svg>',
   chevron: '<svg class="dest-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m4.5 6.25 3.5 3.5 3.5-3.5"/></svg>',
+  schevron: '<svg class="select-chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m4.5 6.25 3.5 3.5 3.5-3.5"/></svg>',
   dchevron: '<svg class="disclosure-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m4.5 6.25 3.5 3.5 3.5-3.5"/></svg>',
   check: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m3.5 8.5 3 3 6-6.5"/></svg>',
   plus: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 3.25v9.5M3.25 8h9.5"/></svg>',
@@ -948,7 +1028,11 @@ function receiveState(next) {
   render();
 }
 
-async function loadDevices() {
+async function loadDevices(manual) {
+  if (manual) {
+    devicesLoading = true;
+    render();
+  }
   try {
     const res = await window.orca.plugin.request('devices.list', {}, { timeoutMs: 20000 });
     devices = (res && res.devices) || [];
@@ -956,13 +1040,17 @@ async function loadDevices() {
   } catch (e) {
     devices = [];
     devicesError = (e && e.message) || String(e);
+  } finally {
+    devicesLoading = false;
   }
   render();
 }
 
 async function loadSchemes(refresh) {
+  schemesLoading = true;
+  if (refresh) render();
   try {
-    const res = await window.orca.plugin.request('schemes.list', refresh ? { refresh: true } : {}, { timeoutMs: 30000 });
+    const res = await window.orca.plugin.request('schemes.list', refresh ? { refresh: true } : {}, { timeoutMs: 35000 });
     schemes = (res && res.schemes) || [];
     appSchemes = (res && res.appSchemes) || [];
     configurations = (res && res.configurations) || null;
@@ -970,6 +1058,8 @@ async function loadSchemes(refresh) {
   } catch (e) {
     schemes = [];
     schemesError = (e && e.message) || String(e);
+  } finally {
+    schemesLoading = false;
   }
   render();
 }
@@ -1290,7 +1380,7 @@ function renderLaunchCard(s) {
   const isRel = isReleaseConfig(curCfg);
 
   return `
-    <div class="card${isErr ? ' is-danger' : ''}">
+    <div class="card is-launch${isErr ? ' is-danger' : ''}">
       ${platforms.length > 1 ? `
         <div style="margin-bottom:14px">
           <div class="seg-track">
@@ -1429,7 +1519,7 @@ function renderTargetMenu(s) {
       ` : `<div class="target-menu-empty">No targets found in this project.</div>`}
       ${others.length > 0 ? `
         <div class="target-menu-sep"></div>
-        <button type="button" class="target-menu-foot" data-act="toggle-all-schemes">${showAllSchemes ? 'Hide library schemes' : 'Show ' + others.length + ' other schemes'}</button>
+        <button type="button" class="target-menu-foot" data-act="toggle-all-schemes">${showAllSchemes ? 'Hide library schemes' : 'Show ' + others.length + ' other ' + (others.length === 1 ? 'scheme' : 'schemes')}</button>
       ` : ''}
     </div>
   `;
@@ -1462,7 +1552,7 @@ function renderPicker(s) {
         </div>
         <div style="display:inline-flex;align-items:center;gap:4px">
           ${platform === 'ios' && (hiddenCount > 0 || showAllDevices) ? `<button type="button" class="link-btn" data-act="toggle-all-devices">${showAllDevices ? (wantTv ? 'tvOS only' : 'iOS only') : 'All (' + allPlat.length + ')'}</button>` : ''}
-          <button type="button" class="icon-btn ghost" data-act="refresh-devices" title="Refresh devices" ${busy ? 'disabled' : ''}>${ICO.refresh}</button>
+          <button type="button" class="icon-btn ghost${devicesLoading ? ' is-spinning' : ''}" data-act="refresh-devices" title="Refresh devices" ${busy || devicesLoading ? 'disabled' : ''}>${ICO.refresh}</button>
         </div>
       </div>
 
@@ -1524,27 +1614,36 @@ function renderBuildSettings(s) {
         ${s.projects.length > 1 ? `
           <div class="field">
             <label class="field-label">Project</label>
-            <select data-act="change-project">
-              ${s.projects.map((p) => `<option value="${esc(p.path)}"${p.path === s.config.project ? ' selected' : ''}>${esc((p.platform === 'ios' ? 'iOS · ' : 'Android · ') + p.label)}</option>`).join('')}
-            </select>
+            <div class="select-wrap">
+              <select data-act="change-project">
+                ${s.projects.map((p) => `<option value="${esc(p.path)}"${p.path === s.config.project ? ' selected' : ''}>${esc((p.platform === 'ios' ? 'iOS · ' : 'Android · ') + p.label)}</option>`).join('')}
+              </select>
+              ${ICO.schevron}
+            </div>
           </div>
         ` : ''}
         <div class="field">
           <label class="field-label">${android ? 'Module' : 'Scheme'}</label>
           <div class="field-row">
-            <select data-act="change-scheme" ${schemes === null ? 'disabled' : ''}>
-              <option value="">${schemes === null ? 'Reading…' : 'Automatic'}</option>
-              ${schemeList.map((sc) => `<option value="${esc(sc)}"${sc === s.config.scheme ? ' selected' : ''}>${esc(appSchemes.includes(sc) ? sc + ' · app' : sc)}</option>`).join('')}
-            </select>
-            <button type="button" class="icon-btn ghost" data-act="reload-schemes" title="Reload">${ICO.refresh}</button>
+            <div class="select-wrap">
+              <select data-act="change-scheme" ${schemes === null ? 'disabled' : ''}>
+                <option value="">${schemes === null ? 'Reading…' : 'Automatic'}</option>
+                ${schemeList.map((sc) => `<option value="${esc(sc)}"${sc === s.config.scheme ? ' selected' : ''}>${esc(appSchemes.includes(sc) ? sc + ' · app' : sc)}</option>`).join('')}
+              </select>
+              ${ICO.schevron}
+            </div>
+            <button type="button" class="icon-btn field-action${schemesLoading ? ' is-spinning' : ''}" data-act="reload-schemes" title="Reload schemes" ${busy || schemesLoading ? 'disabled' : ''}>${ICO.refresh}</button>
           </div>
           ${schemesError ? `<div class="err-text" style="color:var(--warn)">${esc(schemesError)}</div>` : ''}
         </div>
         <div class="field">
           <label class="field-label">${android ? 'Variant' : 'Configuration'}</label>
-          <select data-act="change-config">
-            ${cfgs.map((c) => `<option value="${esc(c)}"${c === s.config.configuration ? ' selected' : ''}>${esc(c)}</option>`).join('')}
-          </select>
+          <div class="select-wrap">
+            <select data-act="change-config">
+              ${cfgs.map((c) => `<option value="${esc(c)}"${c === s.config.configuration ? ' selected' : ''}>${esc(c)}</option>`).join('')}
+            </select>
+            ${ICO.schevron}
+          </div>
         </div>
       </div>
     </div>
@@ -1873,7 +1972,7 @@ root.addEventListener('click', (ev) => {
     writePref('destTab', destTab);
     render();
   } else if (act === 'refresh-devices') {
-    void loadDevices();
+    void loadDevices(true);
   } else if (act === 'reload-schemes') {
     ev.stopPropagation();
     void loadSchemes(true);
