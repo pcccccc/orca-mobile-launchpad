@@ -206,13 +206,21 @@ ORCA_BIN="$(command -v orca 2>/dev/null || true)"
 if [ -z "$ORCA_BIN" ] && [ -x "/Applications/Orca.app/Contents/Resources/bin/orca" ]; then ORCA_BIN="/Applications/Orca.app/Contents/Resources/bin/orca"; fi
 PKG=""
 
+wt_sel() {
+  case "$1" in
+    id:*|identity:*|folder:*|path:*|name:*|branch:*|issue:*|current|active) printf '%s' "$1" ;;
+    wt2:*) printf 'identity:%s' "$1" ;;
+    /*) printf 'path:%s' "$1" ;;
+    *) printf 'id:%s' "$1" ;;
+  esac
+}
 attach_pane() {
   if [ "$OPEN_PANE" = "1" ] && [ -n "$ORCA_BIN" ]; then
     if [ -n "$WORKTREE_ID" ]; then
       if [ "$2" = "focus" ]; then
-        "$ORCA_BIN" emulator attach "$1" --worktree "id:$WORKTREE_ID" --focus > /dev/null 2>&1 || true
+        "$ORCA_BIN" emulator attach "$1" --worktree "$(wt_sel "$WORKTREE_ID")" --focus > /dev/null 2>&1 || true
       else
-        "$ORCA_BIN" emulator attach "$1" --worktree "id:$WORKTREE_ID" > /dev/null 2>&1 || true
+        "$ORCA_BIN" emulator attach "$1" --worktree "$(wt_sel "$WORKTREE_ID")" > /dev/null 2>&1 || true
       fi
     else
       "$ORCA_BIN" emulator attach "$1" > /dev/null 2>&1 || true

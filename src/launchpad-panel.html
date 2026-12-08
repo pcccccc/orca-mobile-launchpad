@@ -760,7 +760,7 @@
     user-select: text; -webkit-user-select: text;
   }
   .err-inset-text {
-    overflow-wrap: anywhere; word-break: break-word;
+    white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word;
     display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden;
   }
   .ai-status {
@@ -1267,7 +1267,10 @@ function renderOtherRuns(s) {
     const prog = active ? progressOf(r) : 0;
     const key = wsKey(ws);
     const isRemote = Boolean(ws.environment);
-    const errRaw = r.phase === 'crashed' ? (r.crashTitle || 'Crashed') : ((r.errors && r.errors[0]) || r.message || 'Build failed');
+    const errPrimary = r.errors && r.errors[0]
+      ? (r.errors[0].endsWith(':') && r.errors[1] ? r.errors[0] + '\n' + r.errors[1] : r.errors[0])
+      : (r.message || 'Build failed');
+    const errRaw = r.phase === 'crashed' ? (r.crashTitle || 'Crashed') : errPrimary;
     const errShort = shortenPaths(errRaw, ws.path);
     const hasLog = Boolean(r.phase === 'crashed' ? r.crashPath : r.logPath);
     const aiBusy = busy === 'ai:' + key;

@@ -284,11 +284,21 @@ export function parsePbxprojTargets(pbxproj: string): { schemes: string[]; appSc
 }
 
 /** The lines worth showing from a failed `xcodebuild` or Gradle log: compiler and linker errors first,
- *  then the build's own summary, without duplicates. */
+ *  then the build's own summary, without duplicates. When an error header ends with `:` (such as
+ *  `xcodebuild: error: Could not resolve package dependencies:`), also captures the indented reason lines. */
 export function extractBuildErrors(log: string, max = 12): string[] {
   const seen = new Set<string>()
   const out: string[] = []
-  for (const raw of log.split('\n')) {
+  const lines = log.split('\n')
+  const pushLine = (line: string): boolean => {
+    const short = line.replace(/file:\/\//g, '').replace(/\/(?:[^/\s:]+\/)+([^/\s:]+:\d+(?::\d+)?)/g, '$1')
+    if (seen.has(short)) return false
+    seen.add(short)
+    out.push(short.length > 300 ? `${short.slice(0, 300)}…` : short)
+    return true
+  }
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i]!
     const line = raw.trim()
     if (
       // xcodebuild, devicectl, then Gradle: Kotlin's `e: file:///…`, javac/aapt `ERROR:`, Gradle's summary.
@@ -297,12 +307,18 @@ export function extractBuildErrors(log: string, max = 12): string[] {
     ) {
       continue
     }
-    // Make absolute paths short: keep the file name and position.
-    const short = line.replace(/file:\/\//g, '').replace(/\/(?:[^/\s:]+\/)+([^/\s:]+:\d+(?::\d+)?)/g, '$1')
-    if (seen.has(short)) continue
-    seen.add(short)
-    out.push(short.length > 300 ? `${short.slice(0, 300)}…` : short)
+    pushLine(line)
     if (out.length >= max) break
+    // Attach indented explanation lines right beneath a multi-line error header ending in `:`.
+    if (line.endsWith(':')) {
+      let extra = 0
+      while (i + 1 < lines.length && extra < 2 && out.length < max) {
+        const nextRaw = lines[i + 1]!
+        if (!/^[ \t]+\S/.test(nextRaw)) break
+        i++
+        if (pushLine(nextRaw.trim())) extra++
+      }
+    }
   }
   return out
 }

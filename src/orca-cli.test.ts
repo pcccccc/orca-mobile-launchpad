@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { parseEnvironmentHost, parseOrcaEmulatorDevices } from './orca-cli'
+import { parseEnvironmentHost, parseOrcaEmulatorDevices, parseOrcaErrorOutput, worktreeSelector } from './orca-cli'
 
 test('parseEnvironmentHost prefers preferredEndpointId and extracts hostname', () => {
   assert.equal(
@@ -77,4 +77,34 @@ test('parseOrcaEmulatorDevices parses iPhone Duo, Apple TV 4K, and Android devic
       { udid: '3A281FDH', platform: 'android', kind: 'device', state: 'connected', os: 'Android 16', osFamily: null }
     ]
   )
+})
+
+test('worktreeSelector preserves already-qualified selectors and qualifies bare ids', () => {
+  assert.equal(
+    worktreeSelector('identity:wt2:local:d86a4a93-3acb-406a-873a-2bfdcccafce9'),
+    'identity:wt2:local:d86a4a93-3acb-406a-873a-2bfdcccafce9'
+  )
+  assert.equal(
+    worktreeSelector('wt2:local:d86a4a93-3acb-406a-873a-2bfdcccafce9'),
+    'identity:wt2:local:d86a4a93-3acb-406a-873a-2bfdcccafce9'
+  )
+  assert.equal(worktreeSelector('folder:db3675c8-1564-44d7-a600-d6862fbb436f'), 'folder:db3675c8-1564-44d7-a600-d6862fbb436f')
+  assert.equal(worktreeSelector('repo-1::/Users/pc/App'), 'id:repo-1::/Users/pc/App')
+  assert.equal(worktreeSelector('id:repo-1::/Users/pc/App'), 'id:repo-1::/Users/pc/App')
+  assert.equal(worktreeSelector('/Users/pc/App'), 'path:/Users/pc/App')
+  assert.equal(worktreeSelector('active'), 'active')
+})
+
+test('parseOrcaErrorOutput extracts human-readable nextSteps instead of _meta.runtimeId', () => {
+  const payload = JSON.stringify({
+    ok: false,
+    error: {
+      code: 'selector_not_found',
+      message: 'selector_not_found',
+      data: { nextSteps: ['No Orca workspace matched the worktree selector "foo".'] }
+    },
+    _meta: { runtimeId: '70395671-e32e-4efd-9a63-4458de97c7c3' }
+  })
+  assert.equal(parseOrcaErrorOutput(payload), 'No Orca workspace matched the worktree selector "foo".')
+  assert.equal(parseOrcaErrorOutput('not json'), undefined)
 })

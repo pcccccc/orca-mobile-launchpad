@@ -362,3 +362,18 @@ test('parsePbxprojTargets extracts native app and library targets', () => {
     appSchemes: ['AngelLive']
   })
 })
+
+test('extractBuildErrors keeps indented detail lines beneath multi-line xcodebuild errors', () => {
+  const log = [
+    'xcodebuild: error: Could not resolve package dependencies:',
+    "  the package manifest at '/Users/pc/Library/Developer/Xcode/DerivedData/AngelLive/SourcePackages/checkouts/FFmpegKit/Package.swift' cannot be accessed",
+    "  the package manifest at '/Users/pc/Library/Developer/Xcode/DerivedData/AngelLive/SourcePackages/checkouts/FFmpegKit/Package.swift' cannot be accessed",
+    '',
+    '✗ Build failed'
+  ].join('\n')
+  assert.deepEqual(extractBuildErrors(log), [
+    'xcodebuild: error: Could not resolve package dependencies:',
+    "the package manifest at '/Users/pc/Library/Developer/Xcode/DerivedData/AngelLive/SourcePackages/checkouts/FFmpegKit/Package.swift' cannot be accessed",
+    '✗ Build failed'
+  ])
+})

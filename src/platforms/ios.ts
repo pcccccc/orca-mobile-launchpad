@@ -269,6 +269,14 @@ ORCA_BIN="$(command -v orca 2>/dev/null || true)"
 if [ -z "$ORCA_BIN" ] && [ -x "/Applications/Orca.app/Contents/Resources/bin/orca" ]; then
   ORCA_BIN="/Applications/Orca.app/Contents/Resources/bin/orca"
 fi
+wt_sel() {
+  case "$1" in
+    id:*|identity:*|folder:*|path:*|name:*|branch:*|issue:*|current|active) printf '%s' "$1" ;;
+    wt2:*) printf 'identity:%s' "$1" ;;
+    /*) printf 'path:%s' "$1" ;;
+    *) printf 'id:%s' "$1" ;;
+  esac
+}
 
 if [ "$KIND" = simulator ]; then
   status preparing
@@ -371,7 +379,7 @@ if [ "$KIND" = simulator ]; then
     ATTACHED=0
     if [ -n "$ORCA_BIN" ]; then
       if [ -n "$WORKTREE_ID" ]; then
-        "$ORCA_BIN" emulator attach "$UDID" --worktree "id:$WORKTREE_ID" --focus --json > /dev/null 2>&1 && ATTACHED=1
+        "$ORCA_BIN" emulator attach "$UDID" --worktree "$(wt_sel "$WORKTREE_ID")" --focus --json > /dev/null 2>&1 && ATTACHED=1
       else
         "$ORCA_BIN" emulator attach "$UDID" --json > /dev/null 2>&1 && ATTACHED=1
       fi

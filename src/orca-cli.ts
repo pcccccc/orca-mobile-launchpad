@@ -9,7 +9,39 @@ import type { AppleOsFamily, Device, RemoteEnvironment, WorkspaceInfo } from './
 type OrcaJsonEnvelope<T> = {
   ok?: boolean
   result?: T
-  error?: { code?: string; message?: string }
+  error?: { code?: string; message?: string; data?: { nextSteps?: string[] } }
+}
+
+const WORKTREE_SELECTOR_RE = /^(?:id|identity|folder|path|name|branch|issue):/
+
+/** Formats a workspace ID as a valid Orca `--worktree` selector without double-prefixing
+ *  already-qualified IDs like `identity:wt2:local:...` or `folder:...`. */
+export function worktreeSelector(workspaceId: string): string {
+  const trimmed = workspaceId.trim()
+  if (!trimmed || trimmed === 'current' || trimmed === 'active' || WORKTREE_SELECTOR_RE.test(trimmed)) {
+    return trimmed
+  }
+  if (trimmed.startsWith('wt2:')) return `identity:${trimmed}`
+  if (trimmed.startsWith('/')) return `path:${trimmed}`
+  return `id:${trimmed}`
+}
+
+/** Extracts a concise human-readable error message from an `orca ... --json` failure payload. */
+export function parseOrcaErrorOutput(output: string): string | undefined {
+  const start = output.indexOf('{')
+  if (start < 0) return undefined
+  try {
+    const parsed = JSON.parse(output.slice(start)) as OrcaJsonEnvelope<unknown>
+    if (parsed.ok !== false && !parsed.error) return undefined
+    const nextStep = parsed.error?.data?.nextSteps?.find((s) => typeof s === 'string' && s.trim().length > 0)?.trim()
+    const msg = parsed.error?.message?.trim()
+    const code = parsed.error?.code?.trim()
+    if (nextStep) return nextStep
+    if (msg && msg !== code) return msg
+    return msg || code
+  } catch {
+    return undefined
+  }
 }
 
 type RawEnvironment = {
@@ -88,12 +120,21 @@ export function parseEnvironmentHost(
 }
 
 async function runOrcaJson<T>(args: string[], timeoutMs = 15_000): Promise<T> {
-  const { stdout } = await exec(resolveOrcaBinary(), [...args, '--json'], { timeoutMs })
+  let stdout = ''
+  try {
+    ;({ stdout } = await exec(resolveOrcaBinary(), [...args, '--json'], { timeoutMs }))
+  } catch (e) {
+    const err = e as Error & { stdout?: string; stderr?: string }
+    const detail = parseOrcaErrorOutput(err.stdout ?? '') ?? parseOrcaErrorOutput(err.stderr ?? '')
+    if (detail) throw new Error(detail)
+    throw e
+  }
   const start = stdout.indexOf('{')
   if (start < 0) throw new Error(`Unexpected orca output for "${args.slice(0, 2).join(' ')}"`)
   const parsed = JSON.parse(stdout.slice(start)) as OrcaJsonEnvelope<T>
   if (parsed.ok === false) {
-    throw new Error(parsed.error?.message || `orca ${args.slice(0, 2).join(' ')} failed`)
+    const detail = parseOrcaErrorOutput(stdout)
+    throw new Error(detail || parsed.error?.message || `orca ${args.slice(0, 2).join(' ')} failed`)
   }
   return parsed.result as T
 }
@@ -195,7 +236,7 @@ export async function createRemoteTerminal(
     '--environment',
     envId,
     '--worktree',
-    `id:${workspaceId}`,
+    worktreeSelector(workspaceId),
     '--title',
     title,
     '--command',
@@ -214,7 +255,7 @@ export async function listRemoteTerminals(envId: string, workspaceId: string): P
     '--environment',
     envId,
     '--worktree',
-    `id:${workspaceId}`
+    worktreeSelector(workspaceId)
   ])
   return (res?.terminals ?? [])
     .map((t) => t.id ?? t.handle ?? t.terminalId)
@@ -241,7 +282,7 @@ export async function closeRemoteTerminal(envId: string, terminalId: string): Pr
 
 /** Activates a remote worktree on its host. */
 export async function activateRemoteWorkspace(envId: string, workspaceId: string): Promise<void> {
-  await runOrcaJson(['worktree', 'activate', '--environment', envId, '--worktree', `id:${workspaceId}`])
+  await runOrcaJson(['worktree', 'activate', '--environment', envId, '--worktree', worktreeSelector(workspaceId)])
 }
 
 /** Attaches a simulator, emulator or Android phone to Orca's live Emulator pane (local or remote). */
@@ -254,7 +295,7 @@ export async function attachEmulator(options: {
   if (process.env.MOBILE_LAUNCHPAD_DISABLE_ORCA_CLI === '1') {
     return { attached: true, message: 'Skipped in test mode' }
   }
-  const args = ['emulator', 'attach', options.device, '--worktree', `id:${options.workspaceId}`]
+  const args = ['emulator', 'attach', options.device, '--worktree', worktreeSelector(options.workspaceId)]
   if (options.envId) args.push('--environment', options.envId)
   if (options.focus !== false) args.push('--focus')
   try {
@@ -310,7 +351,7 @@ export async function openBrowserTab(options: {
     return { opened: true, message: 'Skipped in test mode' }
   }
   const envArgs = options.envId ? ['--environment', options.envId] : []
-  const wtArgs = ['--worktree', `id:${options.workspaceId}`]
+  const wtArgs = ['--worktree', worktreeSelector(options.workspaceId)]
   try {
     if (options.matchUrlPrefix) {
       const listed = await runOrcaJson<{
@@ -424,7 +465,7 @@ export async function sendPromptToWorktreeAgent(options: {
     return { sent: true, mode: 'chat', agent: 'test-agent', title: 'Test Session' }
   }
   const envArgs = options.envId ? ['--environment', options.envId] : []
-  const wtArgs = ['--worktree', `id:${options.workspaceId}`]
+  const wtArgs = ['--worktree', worktreeSelector(options.workspaceId)]
   try {
     const listed = await runOrcaJson<{ agents?: RawAgentRow[] }>(['agent', 'list', ...envArgs, ...wtArgs], 15_000).catch(
       () => ({ agents: [] as RawAgentRow[] })

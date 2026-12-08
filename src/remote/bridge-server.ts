@@ -14,7 +14,7 @@ import {
 import { homedir, hostname } from 'node:os'
 import { join, resolve } from 'node:path'
 import { exec } from '../exec'
-import { resolveOrcaBinary } from '../orca-cli'
+import { resolveOrcaBinary, worktreeSelector } from '../orca-cli'
 import {
   findProjects,
   listConfigurations,
@@ -165,7 +165,7 @@ async function attachLocalEmulatorStream(
   try {
     const { stdout } = await exec(
       orcaBin,
-      ['emulator', 'attach', udid, '--worktree', `id:${workspaceId}`, '--json'],
+      ['emulator', 'attach', udid, '--worktree', worktreeSelector(workspaceId), '--json'],
       { timeoutMs: 40_000 }
     )
     const start = stdout.indexOf('{')
@@ -325,7 +325,7 @@ async function unblockIosSimulatorInput(session: PreviewSession): Promise<void> 
   const orcaBin = resolveOrcaBinary()
   await exec(
     orcaBin,
-    ['emulator', 'kill', '--device', session.udid, '--worktree', `id:${session.workspaceId}`, '--json'],
+    ['emulator', 'kill', '--device', session.udid, '--worktree', worktreeSelector(session.workspaceId), '--json'],
     { timeoutMs: 10_000 }
   ).catch(() => undefined)
   const reattached = await attachLocalEmulatorStream(session.udid, session.workspaceId)
@@ -334,7 +334,7 @@ async function unblockIosSimulatorInput(session: PreviewSession): Promise<void> 
 
 async function dispatchPreviewInput(session: PreviewSession, body: Record<string, unknown>): Promise<void> {
   const orcaBin = resolveOrcaBinary()
-  const scope = ['--device', session.udid, '--worktree', `id:${session.workspaceId}`, '--json']
+  const scope = ['--device', session.udid, '--worktree', worktreeSelector(session.workspaceId), '--json']
   const runOrca = (args: string[]) =>
     process.env.MOBILE_LAUNCHPAD_DISABLE_ORCA_CLI === '1'
       ? Promise.resolve()
@@ -454,7 +454,7 @@ async function detectIosSimulatorOrientation(
     const orcaBin = resolveOrcaBinary()
     await runOrcaEmulatorCmd(
       orcaBin,
-      ['emulator', 'rotate', 'landscape_right', '--device', session.udid, '--worktree', `id:${session.workspaceId}`, '--json'],
+      ['emulator', 'rotate', 'landscape_right', '--device', session.udid, '--worktree', worktreeSelector(session.workspaceId), '--json'],
       8_000
     ).catch(() => undefined)
     return 'landscape_right'
