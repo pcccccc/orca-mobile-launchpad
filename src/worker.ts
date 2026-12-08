@@ -1911,7 +1911,7 @@ export default function activate(orca: OrcaWorkerApi): void {
             d.kind === 'device'
               ? d.state === 'connected'
                 ? `${osOf(d)} · ${d.transport === 'cable' ? 'cable' : 'Wi-Fi'}`
-                : `not connected${d.platform === 'android' && d.os ? ` (${d.os})` : ''}`
+                : `${d.unavailableReason ?? 'not connected'}${d.platform === 'android' && d.os && !d.unavailableReason ? ` (${d.os})` : ''}`
               : `${osOf(d)}${d.state === 'booted' ? ' · running' : ''}`
           return `${kindOf(d).padEnd(9)}  ${d.name} · ${where}`
         })

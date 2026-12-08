@@ -47,42 +47,94 @@ export function parseSimctlDevices(json: string): Device[] {
 
 type DevicectlDevice = {
   identifier: string
-  connectionProperties?: { transportType?: string; tunnelState?: string }
-  deviceProperties?: { name?: string; osVersionNumber?: string }
-  hardwareProperties?: { udid?: string; reality?: string; platform?: string }
+  connectionProperties?: { transportType?: string; tunnelState?: string; pairingState?: string }
+  deviceProperties?: { name?: string; osVersionNumber?: string; developerModeStatus?: string }
+  hardwareProperties?: { udid?: string; reality?: string; platform?: string; deviceType?: string; marketingName?: string }
+  properties?: {
+    connection?: { transportType?: string; state?: string; pairingState?: string }
+    hardware?: { udid?: string; reality?: string; platform?: string; deviceType?: string; marketingName?: string }
+    software?: { osVersionNumber?: { stringValue?: string } }
+    state?: { name?: string; developerModeStatus?: string | { disabled?: unknown; enabled?: unknown } }
+  }
 }
 
-/** `xcrun devicectl list devices --json-output <file>` → physical iOS and tvOS devices, connected first. */
+function isDeveloperModeDisabled(status: unknown): boolean {
+  if (typeof status === 'string') return status.toLowerCase() === 'disabled'
+  if (status && typeof status === 'object') return 'disabled' in status
+  return false
+}
+
+/** `xcrun devicectl list devices --json-output <file>` → physical iOS and tvOS devices, connected first
+ *  (USB cable before Wi-Fi). Supports both legacy `*Properties` and Xcode 27 `properties.*` schemas. */
 export function parseDevicectlDevices(json: string): Device[] {
   const data = JSON.parse(json) as { result?: { devices?: DevicectlDevice[] } }
   const out: Device[] = []
   for (const d of data.result?.devices ?? []) {
-    const hw = d.hardwareProperties ?? {}
-    if (hw.reality !== 'physical' || (hw.platform !== 'iOS' && hw.platform !== 'tvOS')) continue
-    const osFamily: AppleOsFamily = hw.platform === 'tvOS' ? 'tvos' : 'ios'
-    const conn = d.connectionProperties ?? {}
+    const hw = d.properties?.hardware ?? d.hardwareProperties ?? {}
+    const legacyHw = d.hardwareProperties ?? {}
+    const reality = hw.reality ?? legacyHw.reality
+    const platform = hw.platform ?? legacyHw.platform
+    if (reality !== 'physical' || (platform !== 'iOS' && platform !== 'tvOS')) continue
+    const osFamily: AppleOsFamily = platform === 'tvOS' ? 'tvos' : 'ios'
+
+    const conn = d.properties?.connection ?? d.connectionProperties ?? {}
+    const legacyConn = d.connectionProperties ?? {}
+    const transportType = conn.transportType ?? legacyConn.transportType
+    const tunnelState = ('state' in conn ? conn.state : undefined) ?? legacyConn.tunnelState
+    const pairingState = conn.pairingState ?? legacyConn.pairingState
     const transport =
-      conn.transportType === 'wired'
+      transportType === 'wired'
         ? 'cable'
-        : conn.transportType === 'localNetwork'
+        : transportType === 'localNetwork'
           ? 'wifi'
           : undefined
-    const connected = conn.tunnelState === 'connected' || transport !== undefined
+
+    const devState = d.properties?.state
+    const legacyDev = d.deviceProperties ?? {}
+    const devModeDisabled =
+      isDeveloperModeDisabled(devState?.developerModeStatus) ||
+      isDeveloperModeDisabled(legacyDev.developerModeStatus)
+    const unpaired = Boolean(pairingState && pairingState !== 'paired')
+    const reachable = tunnelState === 'connected' || transport !== undefined
+    const connected = reachable && !devModeDisabled && !unpaired
+    const unavailableReason = connected
+      ? undefined
+      : unpaired
+        ? 'Trust this Mac'
+        : devModeDisabled
+          ? 'Enable Developer Mode'
+          : 'Offline'
+
+    const rawType = (hw.deviceType ?? legacyHw.deviceType ?? '').toLowerCase()
+    const deviceType: Device['deviceType'] | undefined = !rawType
+      ? undefined
+      : rawType.includes('tv')
+        ? 'tv'
+        : rawType.includes('ipad')
+          ? 'ipad'
+          : 'iphone'
+    const model = hw.marketingName ?? legacyHw.marketingName
+    const os = d.properties?.software?.osVersionNumber?.stringValue ?? legacyDev.osVersionNumber ?? ''
+
     out.push({
       platform: 'ios',
       kind: 'device',
       // xcodebuild's `-destination id=` wants the hardware UDID; devicectl accepts it too.
-      udid: hw.udid ?? d.identifier,
-      name: d.deviceProperties?.name ?? (osFamily === 'tvos' ? 'Apple TV' : 'iPhone'),
+      udid: hw.udid ?? legacyHw.udid ?? d.identifier,
+      name: devState?.name ?? legacyDev.name ?? (osFamily === 'tvos' ? 'Apple TV' : 'iPhone'),
       state: connected ? 'connected' : 'unavailable',
       ...(osFamily === 'tvos' ? { osFamily } : {}),
       ...(transport ? { transport } : {}),
-      os: d.deviceProperties?.osVersionNumber ?? ''
+      ...(model ? { model } : {}),
+      ...(deviceType ? { deviceType } : {}),
+      ...(unavailableReason ? { unavailableReason } : {}),
+      os
     })
   }
   return out.sort(
     (a, b) =>
       Number(b.state === 'connected') - Number(a.state === 'connected') ||
+      Number(b.transport === 'cable') - Number(a.transport === 'cable') ||
       Number((a.osFamily ?? 'ios') === 'tvos') - Number((b.osFamily ?? 'ios') === 'tvos') ||
       a.name.localeCompare(b.name)
   )
@@ -179,8 +231,8 @@ export function extractBuildErrors(log: string, max = 12): string[] {
   for (const raw of log.split('\n')) {
     const line = raw.trim()
     if (
-      // xcodebuild, then Gradle: Kotlin's `e: file:///…`, javac/aapt `ERROR:`, Gradle's summary.
-      !/(\berror:|❌|fatal error|\*\* BUILD FAILED \*\*|Command \w+ failed|xcodebuild: error|✗ |^e: |^ERROR:|FAILURE: Build failed|^> Task \S+ FAILED|^> (?!Task |Configure ))/.test(line) ||
+      // xcodebuild, devicectl, then Gradle: Kotlin's `e: file:///…`, javac/aapt `ERROR:`, Gradle's summary.
+      !/(\berror:|❌|fatal error|\*\* BUILD FAILED \*\*|Command \w+ failed|xcodebuild: error|Underlying Error:|✗ |^e: |^ERROR:|FAILURE: Build failed|^> Task \S+ FAILED|^> (?!Task |Configure ))/.test(line) ||
       /^\s*$/.test(line)
     ) {
       continue

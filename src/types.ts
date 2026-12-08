@@ -38,6 +38,12 @@ export type Device = Destination & {
   /** Physical devices only. */
   transport?: 'wifi' | 'cable'
   os: string
+  /** Hardware marketing name when reported (e.g. `iPhone 14 Pro Max`, `iPad Air 11-inch (M3)`). */
+  model?: string
+  /** Physical device form factor for icon selection even when a device has a custom name. */
+  deviceType?: 'iphone' | 'ipad' | 'tv'
+  /** Why an unavailable physical device cannot be run on yet (e.g. `Enable Developer Mode`). */
+  unavailableReason?: string
   /** Simulators only: what `simctl create` needs to make a sibling. */
   deviceTypeId?: string
   runtimeId?: string

@@ -246,3 +246,77 @@ test('iOS RUN_SCRIPT has valid bash syntax and picks the .app target over Pods f
   }).trim()
   assert.equal(out, '/Users/me/Build/Products/Debug-iphonesimulator\tNPMain.app')
 })
+
+test('devicectl: Xcode 27 properties schema detects Developer Mode, pairing, model, iPad type, and cable priority', () => {
+  const json = JSON.stringify({
+    result: {
+      devices: [
+        {
+          identifier: 'ID-WIFI-DEVOFF',
+          properties: {
+            connection: { transportType: 'localNetwork', state: 'disconnected', pairingState: 'paired' },
+            hardware: { udid: 'U-DEVOFF', reality: 'physical', platform: 'iOS', deviceType: 'iPhone', marketingName: 'iPhone 17 Pro Max' },
+            software: { osVersionNumber: { stringValue: '27.2.1' } },
+            state: { name: 'iPhone-zzz', developerModeStatus: { disabled: {} } }
+          }
+        },
+        {
+          identifier: 'ID-UNPAIRED',
+          properties: {
+            connection: { transportType: 'wired', state: 'connected', pairingState: 'unpaired' },
+            hardware: { udid: 'U-UNPAIRED', reality: 'physical', platform: 'iOS', deviceType: 'iPhone', marketingName: 'iPhone 16' },
+            software: { osVersionNumber: { stringValue: '27.0' } },
+            state: { name: 'New iPhone', developerModeStatus: { enabled: { mode: 1 } } }
+          }
+        },
+        {
+          identifier: 'ID-IPAD',
+          properties: {
+            connection: { transportType: 'localNetwork', state: 'disconnected', pairingState: 'paired' },
+            hardware: { udid: 'U-IPAD', reality: 'physical', platform: 'iOS', deviceType: 'iPad', marketingName: 'iPad Air 11-inch (M3)' },
+            software: { osVersionNumber: { stringValue: '27.2' } },
+            state: { name: 'My Tablet', developerModeStatus: { enabled: { mode: 1 } } }
+          }
+        },
+        {
+          identifier: 'ID-USB',
+          properties: {
+            connection: { transportType: 'wired', state: 'connected', pairingState: 'paired' },
+            hardware: { udid: 'U-USB', reality: 'physical', platform: 'iOS', deviceType: 'iPhone', marketingName: 'iPhone 14 Pro Max' },
+            software: { osVersionNumber: { stringValue: '27.2.1' } },
+            state: { name: 'LaoPC', developerModeStatus: { enabled: { mode: 1 } } }
+          }
+        }
+      ]
+    }
+  })
+  const devs = parseDevicectlDevices(json)
+  assert.deepEqual(
+    devs.map((d) => [d.udid, d.state, d.transport ?? null, d.deviceType, d.model, d.unavailableReason ?? null]),
+    [
+      ['U-USB', 'connected', 'cable', 'iphone', 'iPhone 14 Pro Max', null],
+      ['U-IPAD', 'connected', 'wifi', 'ipad', 'iPad Air 11-inch (M3)', null],
+      ['U-UNPAIRED', 'unavailable', 'cable', 'iphone', 'iPhone 16', 'Trust this Mac'],
+      ['U-DEVOFF', 'unavailable', 'wifi', 'iphone', 'iPhone 17 Pro Max', 'Enable Developer Mode']
+    ]
+  )
+  assert.deepEqual(
+    extractBuildErrors('ERROR: Unable to launch\nUnderlying Error: The device is locked.\n'),
+    ['ERROR: Unable to launch', 'Underlying Error: The device is locked.']
+  )
+})
+
+test('iOS RUN_SCRIPT diagnose_device_err maps real devicectl errors cleanly', () => {
+  const fnMatch = /(diagnose_device_err\(\) \{[\s\S]*?\n\})/.exec(RUN_SCRIPT)
+  assert.ok(fnMatch, 'diagnose_device_err helper must exist in RUN_SCRIPT')
+  const runCase = (sample: string) =>
+    execFileSync(
+      '/bin/bash',
+      ['-c', `${fnMatch[1]!}\ntmp=$(mktemp)\nprintf '%s' "$1" > "$tmp"\ndiagnose_device_err "$tmp" "Fallback"\nrm -f "$tmp"`, '--', sample],
+      { encoding: 'utf8' }
+    ).trim()
+  assert.match(runCase('ERROR: The operation couldn’t be completed. Device is locked.'), /unlock your device/i)
+  assert.match(runCase('ERROR: Developer Mode is disabled on this device.'), /Developer Mode is off/i)
+  assert.match(runCase('ERROR: The application could not be verified. Untrusted developer.'), /signing or developer certificate/i)
+  assert.match(runCase('ERROR: Command timeout of 180.0 seconds exceeded.'), /Could not reach the device/i)
+})

@@ -579,6 +579,8 @@
   }
   .list-row:hover { background: var(--surface-hover); }
   .list-row.selected { background: var(--surface-active); }
+  .list-row.is-unavailable { opacity: 0.58; }
+  .list-row.is-unavailable .list-row-desc.is-warn { color: var(--warn); }
   .list-row-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
   .list-row-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
   .list-row-title {
@@ -781,11 +783,11 @@ function esc(s) {
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
-function deviceSvg(name, platform, osFamily) {
+function deviceSvg(name, platform, osFamily, deviceType) {
   if (platform === 'android') return /\btablet\b|\bpad\b/i.test(name || '') ? ICO.ipad : ICO.android;
-  if (osFamily === 'tvos' || /apple tv/i.test(name || '')) return ICO.tv;
+  if (deviceType === 'tv' || osFamily === 'tvos' || /apple tv/i.test(name || '')) return ICO.tv;
   if (/\bduo\b|\bfold\b/i.test(name || '')) return ICO.duo;
-  if (/\bipad\b/i.test(name || '')) return ICO.ipad;
+  if (deviceType === 'ipad' || /\bipad\b/i.test(name || '')) return ICO.ipad;
   return ICO.iphone;
 }
 
@@ -894,12 +896,16 @@ function deviceSubline(d) {
   const tr = d.transport === 'cable' ? 'Cable' : 'Wi-Fi';
   if (d.platform === 'android') {
     const os = !d.os || /^API /.test(d.os) ? (d.os || 'Android') : 'Android ' + d.os;
-    if (d.kind === 'device') return d.state === 'connected' ? os + ' · ' + tr : (d.os === 'unauthorized' ? 'Allow USB debugging' : 'Offline');
+    if (d.kind === 'device') return d.state === 'connected' ? os + ' · ' + tr : (d.unavailableReason || (d.os === 'unauthorized' ? 'Allow USB debugging' : 'Offline'));
     return d.state === 'booted' ? os + ' · Running' : os;
   }
   const fam = d.osFamily === 'tvos' ? 'tvOS' : 'iOS';
-  if (d.kind === 'device') return d.state === 'connected' ? fam + ' ' + d.os + ' · ' + tr : fam + ' ' + d.os + ' · Offline';
-  return d.state === 'booted' ? fam + ' ' + d.os + ' · Booted' : fam + ' ' + d.os;
+  const osLabel = d.os ? fam + ' ' + d.os : fam;
+  if (d.kind === 'device') {
+    const prefix = d.model && d.model.toLowerCase() !== (d.name || '').toLowerCase() ? d.model + ' · ' + osLabel : osLabel;
+    return d.state === 'connected' ? prefix + ' · ' + tr : prefix + ' · ' + (d.unavailableReason || 'Offline');
+  }
+  return d.state === 'booted' ? osLabel + ' · Booted' : osLabel;
 }
 
 // ── Worker RPC Helpers ────────────────────────────────────────────────────────────────────────
@@ -1060,6 +1066,33 @@ async function toggleInlineLog(key, path, kind, forceReload) {
   render();
 }
 
+async function refreshInlineLogQuiet(key, path, kind) {
+  const cur = inlineLogs[key];
+  if (!cur || !cur.open || cur.loading) return;
+  try {
+    const res = await window.orca.plugin.request('log.tail', { key, path, kind: kind || 'out' }, { timeoutMs: 12000 });
+    const latest = inlineLogs[key];
+    if (!latest || !latest.open) return;
+    if (res && res.ok) {
+      const nextText = res.content || '';
+      if (nextText === latest.content && !latest.error) return;
+      inlineLogs[key] = { ...latest, content: nextText, error: null };
+      const el = root.querySelector('[data-live-log="inline:' + key.replace(/"/g, '\\"') + '"]');
+      if (el) {
+        const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 28;
+        el.innerHTML = renderLogLinesHtml(nextText);
+        if (atBottom) el.scrollTop = el.scrollHeight;
+        const badge = root.querySelector('[data-inline-log-count="' + key.replace(/"/g, '\\"') + '"]');
+        if (badge) badge.textContent = logLineCountLabel(nextText);
+      } else {
+        render();
+      }
+    }
+  } catch {
+    // Ignore transient poll errors while streaming live console output.
+  }
+}
+
 function renderInlineLogPanel(key, path, kind) {
   const entry = inlineLogs[key];
   if (!entry || !entry.open) return '';
@@ -1075,7 +1108,7 @@ function renderInlineLogPanel(key, path, kind) {
         <button type="button" class="live-log-toggle" data-act="inline-log-close" data-key="${esc(key)}">
           ${ICO.terminal}
           <span>Console output</span>
-          <span class="live-log-count">${esc(count)}</span>
+          <span class="live-log-count" data-inline-log-count="${esc(key)}">${esc(count)}</span>
         </button>
         <div class="live-log-actions">
           <button type="button" class="live-log-mini" data-act="inline-log-reload" data-key="${esc(key)}" data-path="${esc(path || '')}" data-kind="${esc(kind || 'out')}" title="Refresh log">${ICO.refresh}</button>
@@ -1198,12 +1231,11 @@ function renderOtherRuns(s) {
             ${!isRemote && s.canNavigate ? `<button type="button" class="btn btn-ghost" data-act="other-ws" data-idx="${idx}" ${busy ? 'disabled' : ''}>${ICO.branch}<span>Worktree</span></button>` : ''}
           ` : `
             ${canPrev ? `<button type="button" class="btn btn-primary" data-act="other-preview" data-idx="${idx}" ${busy ? 'disabled' : ''}>${ICO.preview}<span>Preview</span></button>` : ''}
-            ${isRemote ? (
-              !active ? `<button type="button" class="btn btn-secondary" data-act="other-logs" data-idx="${idx}" ${busy ? 'disabled' : ''}>${ICO.terminal}<span>${logPanelOpen ? 'Hide logs' : 'Logs'}</span></button>` : ''
-            ) : `
+            ${!active && (isRemote || !canPrev) ? `<button type="button" class="btn ${!canPrev ? 'btn-primary' : 'btn-secondary'}" data-act="other-logs" data-idx="${idx}" ${busy ? 'disabled' : ''}>${ICO.terminal}<span>${logPanelOpen ? 'Hide logs' : 'Logs'}</span></button>` : ''}
+            ${!isRemote ? `
               ${s.canNavigate && r.terminalId ? `<button type="button" class="btn btn-secondary" data-act="other-term" data-idx="${idx}" ${busy ? 'disabled' : ''}>${ICO.terminal}<span>Terminal</span></button>` : ''}
               ${s.canNavigate ? `<button type="button" class="btn btn-ghost" data-act="other-ws" data-idx="${idx}" ${busy ? 'disabled' : ''}>${ICO.branch}<span>Worktree</span></button>` : ''}
-            `}
+            ` : ''}
             ${live ? `<button type="button" class="btn btn-danger-quiet actions-end" data-act="other-stop" data-idx="${idx}" ${busy ? 'disabled' : ''}>${ICO.stop}<span>Stop</span></button>` : ''}
           `}
         </div>
@@ -1245,8 +1277,8 @@ function renderLaunchCard(s) {
   const dest = s.config.destination;
   const devObj = (devices || []).find((d) => dest && d.udid === dest.udid);
   const shortDest = dest ? dest.name.replace(/^.*?[’']s\s+/, '') : 'Automatic';
-  const destHint = !dest ? '' : devObj && devObj.kind === 'device' ? (devObj.state === 'connected' ? (devObj.transport === 'cable' ? 'Cable' : 'Wi-Fi') : 'Offline') : devObj && devObj.state === 'booted' ? (platform === 'android' ? 'Running' : 'Booted') : '';
-  const icon = deviceSvg(dest && dest.name, platform, dest && dest.osFamily);
+  const destHint = !dest ? '' : devObj && devObj.kind === 'device' ? (devObj.state === 'connected' ? (devObj.transport === 'cable' ? 'Cable' : 'Wi-Fi') : (devObj.unavailableReason || 'Offline')) : devObj && devObj.state === 'booted' ? (platform === 'android' ? 'Running' : 'Booted') : '';
+  const icon = deviceSvg(dest && dest.name, platform, dest && dest.osFamily, devObj && devObj.deviceType);
   const dur = run.phase === 'running' && run.startedAt ? formatDuration(run.startedAt) : '';
   const prog = active ? progressOf(run) : 0;
   const env = s.workspace && s.workspace.environment;
@@ -1341,15 +1373,15 @@ function renderLaunchCard(s) {
         ${env ? `<div class="kv-row"><span class="kv-key">Host</span><span class="kv-val">${esc(via ? env.name + ' · ' + via : env.name)}</span></div>` : ''}
       </div>
 
-      ${!active && env && run.phase === 'running' ? renderInlineLogPanel(wsKey(s.workspace), s.workspace.path, 'out') : ''}
+      ${!active && run.phase === 'running' ? renderInlineLogPanel(wsKey(s.workspace), s.workspace.path, 'out') : ''}
 
       ${previewNotice ? `<div class="err-text" style="margin-top:12px;color:var(--warn)">${esc(previewNotice)}</div>` : ''}
 
-      ${canPrev || previewLink || (!env && s.canNavigate && run.terminalId && live) || (env && run.phase === 'running') ? `
+      ${canPrev || previewLink || (!env && s.canNavigate && run.terminalId && live) || run.phase === 'running' ? `
         <div class="hairline"></div>
         <div class="actions-row">
           ${canPrev ? `<button type="button" class="btn ${run.phase === 'running' ? 'btn-primary' : 'btn-secondary'}" data-act="open-preview" data-udid="${esc(previewTarget.udid)}" ${busy ? 'disabled' : ''}>${ICO.preview}<span>Preview</span></button>` : ''}
-          ${env && run.phase === 'running' ? `<button type="button" class="btn btn-secondary" data-act="main-logs" ${busy ? 'disabled' : ''}>${ICO.terminal}<span>${inlineLogs[wsKey(s.workspace)] && inlineLogs[wsKey(s.workspace)].open ? 'Hide logs' : 'Logs'}</span></button>` : ''}
+          ${run.phase === 'running' ? `<button type="button" class="btn ${!canPrev ? 'btn-primary' : 'btn-secondary'}" data-act="main-logs" ${busy ? 'disabled' : ''}>${ICO.terminal}<span>${inlineLogs[wsKey(s.workspace)] && inlineLogs[wsKey(s.workspace)].open ? 'Hide logs' : 'Logs'}</span></button>` : ''}
           ${!env && s.canNavigate && run.terminalId && live ? `<button type="button" class="btn btn-secondary" data-act="open-terminal" ${busy ? 'disabled' : ''}>${ICO.terminal}<span>Terminal</span></button>` : ''}
           ${previewLink ? `<button type="button" class="link-btn" data-act="open-browser">Open in Browser</button>` : ''}
         </div>
@@ -1441,13 +1473,15 @@ function renderPicker(s) {
           ${shown.map((d) => {
             const sel = chosenUdid === d.udid;
             const liveDot = d.state === 'booted' || d.state === 'connected';
+            const unavail = d.kind === 'device' && d.state === 'unavailable';
+            const warnReason = unavail && d.unavailableReason && d.unavailableReason !== 'Offline';
             return `
-              <button type="button" class="list-row${sel ? ' selected' : ''}" data-act="pick-device" data-udid="${esc(d.udid)}" ${busy ? 'disabled' : ''}>
+              <button type="button" class="list-row${sel ? ' selected' : ''}${unavail ? ' is-unavailable' : ''}" data-act="pick-device" data-udid="${esc(d.udid)}" ${busy || (unavail && !sel) ? 'disabled' : ''}>
                 <span class="list-row-left">
-                  <span class="icon-tile">${deviceSvg(d.name, d.platform, d.osFamily)}</span>
+                  <span class="icon-tile">${deviceSvg(d.name, d.platform, d.osFamily, d.deviceType)}</span>
                   <span class="list-row-text">
                     <span class="list-row-title">${esc(d.name)}</span>
-                    <span class="list-row-desc">${esc(deviceSubline(d))}</span>
+                    <span class="list-row-desc${warnReason ? ' is-warn' : ''}">${esc(deviceSubline(d))}</span>
                   </span>
                 </span>
                 <span class="list-row-right">
@@ -1562,6 +1596,27 @@ function renderAlerts(s) {
         </div>
       `);
     }
+  }
+  const selDest = s.config.destination;
+  const selDev = selDest && (devices || []).find((d) => d.udid === selDest.udid);
+  if (selDev && selDev.kind === 'device' && selDev.state === 'unavailable') {
+    const reason = selDev.unavailableReason || 'Offline';
+    const help = reason === 'Enable Developer Mode'
+      ? 'Open Settings → Privacy & Security → Developer Mode on the device, then refresh.'
+      : reason === 'Trust this Mac'
+        ? 'Unlock the device, tap Trust on the prompt, then refresh.'
+        : reason === 'Allow USB debugging'
+          ? 'Unlock the phone and accept the USB debugging prompt, then refresh.'
+          : 'Connect the device by USB cable or wake it on the same Wi-Fi network.';
+    parts.push(`
+      <div class="notice warn">
+        <div class="notice-title">${esc(selDev.name)} · ${esc(reason)}</div>
+        <div style="color:var(--ink-2)">${esc(help)}</div>
+        <div class="actions-row">
+          <button type="button" class="btn btn-secondary" data-act="refresh-devices">${ICO.refresh}<span>Refresh devices</span></button>
+        </div>
+      </div>
+    `);
   }
   if (s.run.phase === 'failed') {
     const wsPath = s.workspace ? s.workspace.path : '';
@@ -1974,6 +2029,21 @@ setInterval(() => {
   if (!state || !pickerOpen || !state.projects || state.projects.length === 0 || document.visibilityState === 'hidden') return;
   void loadDevices();
 }, 3500);
+
+// Auto-refresh any open inline Console output panel every 2s while its run is live
+setInterval(() => {
+  if (!state || document.visibilityState === 'hidden') return;
+  if (state.workspace && state.run && state.run.phase === 'running') {
+    const k = wsKey(state.workspace);
+    if (inlineLogs[k] && inlineLogs[k].open) void refreshInlineLogQuiet(k, state.workspace.path, 'out');
+  }
+  for (const o of (state.otherRuns || [])) {
+    if (o.workspace && o.run && o.run.phase === 'running') {
+      const k = wsKey(o.workspace);
+      if (inlineLogs[k] && inlineLogs[k].open) void refreshInlineLogQuiet(k, o.workspace.path, 'out');
+    }
+  }
+}, 2000);
 
 void window.orca.plugin.request('state.get', {}, { timeoutMs: 20000 })
   .then(receiveState)

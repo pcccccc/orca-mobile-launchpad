@@ -126,6 +126,7 @@ export async function listAndroidDevices(): Promise<{ devices: Device[]; error?:
           name: entry.model ?? entry.serial,
           state: ok ? 'connected' : 'unavailable',
           transport: adbTransport(entry.serial),
+          ...(ok ? {} : { unavailableReason: entry.state === 'unauthorized' ? 'Allow USB debugging' : 'Offline' }),
           os: ok ? os : entry.state // "unauthorized": accept the prompt on the phone
         })
       }
