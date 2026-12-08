@@ -92,9 +92,17 @@ export type ResolvedRemoteTarget = {
   bridgeToken: string
   sshTarget?: string
   mode: 'bridge' | 'ssh' | 'auto'
+  /** True when Orca's paired endpoint is a cloud relay rather than a direct LAN/VPN host. */
+  viaRelay?: boolean
 }
 
 export const DEFAULT_BRIDGE_PORT = 47821
+
+/** True when a hostname looks like a cloud WebSocket relay (not directly reachable on port 47821 or SSH). */
+export function isRelayHost(host?: string): boolean {
+  if (!host) return false
+  return /^(?:ws-?)?relay[.-]|\.relay\./i.test(host.trim())
+}
 
 /** Parses `remote.hosts` setting: either a JSON object mapping env name/id → URL or config, or
  *  line-by-line `env = http://host:port` / `env = ssh://user@host` / `env = user@host`. */
@@ -156,11 +164,15 @@ export function resolveRemoteTarget(env: RemoteEnvironment, settings: RemoteSett
   const overrides = parseHostOverrides(settings.hosts)
   const override = overrides[env.id] ?? overrides[env.name] ?? (env.host ? overrides[env.host] : undefined)
   const host = env.host || (/^[\w.-]+$/.test(env.name) ? env.name : undefined)
-  const bridgeUrl = override?.bridgeUrl ?? (host ? `http://${host}:${settings.bridgePort || DEFAULT_BRIDGE_PORT}` : undefined)
+  const viaRelay = Boolean(!override?.bridgeUrl && !override?.sshTarget && isRelayHost(host))
+  const directHost = viaRelay ? undefined : host
+  const bridgeUrl =
+    override?.bridgeUrl ?? (directHost ? `http://${directHost}:${settings.bridgePort || DEFAULT_BRIDGE_PORT}` : undefined)
   const bridgeToken = override?.bridgeToken ?? settings.bridgeToken
-  const sshTarget = override?.sshTarget ?? (host ? (settings.sshUser ? `${settings.sshUser}@${host}` : host) : undefined)
+  const sshTarget =
+    override?.sshTarget ?? (directHost ? (settings.sshUser ? `${settings.sshUser}@${directHost}` : directHost) : undefined)
   const mode = override?.mode ?? (settings.sshFallback ? 'auto' : 'bridge')
-  return { bridgeUrl, bridgeToken, sshTarget, mode }
+  return { bridgeUrl, bridgeToken, sshTarget, mode, ...(viaRelay ? { viaRelay: true } : {}) }
 }
 
 export class RemoteAuthError extends Error {

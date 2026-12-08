@@ -1764,6 +1764,8 @@ function renderRemoteSetup(s) {
   const env = s.workspace && s.workspace.environment;
   if (!env || !s.remoteError) return '';
   const host = env.host || env.name;
+  const isRelay = /^(?:ws-?)?relay[.-]|\.relay\./i.test(host);
+  const placeholder = isRelay ? 'https://your-mac.ts.net or http://100.x.y.z:47821' : 'http://' + host + ':47821';
   return `
     <div class="notice warn">
       <div class="notice-title">Connect to ${esc(env.name)}</div>
@@ -1773,8 +1775,8 @@ function renderRemoteSetup(s) {
         <input id="inp-token" type="password" placeholder="Paste token from ${esc(env.name)}" value="${esc(tokenDraft)}" />
       </div>
       <div class="field">
-        <label class="field-label">Bridge URL or SSH Target (optional)</label>
-        <input id="inp-override" type="text" placeholder="http://${esc(host)}:47821" value="${esc(overrideDraft)}" />
+        <label class="field-label">Bridge URL or SSH Target (${isRelay ? 'required for Relay' : 'optional'})</label>
+        <input id="inp-override" type="text" placeholder="${esc(placeholder)}" value="${esc(overrideDraft)}" />
       </div>
       <div class="actions-row">
         <button type="button" class="btn btn-primary" data-act="save-remote" ${busy ? 'disabled' : ''}>Save &amp; Connect</button>

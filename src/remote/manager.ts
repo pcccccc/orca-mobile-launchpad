@@ -100,6 +100,11 @@ export class RemoteManager {
 
     const port = settings.bridgePort || DEFAULT_BRIDGE_PORT
     const host = env.host || env.name
+    if (target.viaRelay && !target.bridgeUrl && !target.sshTarget) {
+      throw new Error(
+        `Remote host "${env.name}" is paired through Orca Relay (${host}), which cannot reach port ${port} directly. Connect both machines via Tailscale/WireGuard or an HTTPS reverse proxy, then enter a direct Bridge URL (e.g. https://your-mac.ts.net or http://<vpn-ip>:${port}) or SSH target.`
+      )
+    }
     const hint =
       target.mode === 'ssh'
         ? `Verify passwordless SSH to ${target.sshTarget ?? host}.`

@@ -28,7 +28,7 @@ import { createSimulator } from '../platforms/ios'
 import { extractBuildErrors, formatLiveLog, logTail } from '../platforms/ios-parse'
 import { followCommand, isAlive, readFileTail, stopProcessGroup, workDir } from '../platforms/runner'
 import { isActive, type AppleOsFamily, type Device, type Platform, type RunPhase } from '../types'
-import { JpegScaler, readJpegSize, type PreviewQuality } from './jpeg-scaler'
+import { AdaptiveStreamController, JpegScaler, readJpegSize, type PreviewQuality } from './jpeg-scaler'
 import { renderPreviewHtml } from './preview-page'
 import type {
   RemotePreviewOrientation,
@@ -693,29 +693,43 @@ export async function startBridgeServer(config: BridgeServerConfig): Promise<Bri
     const scaler = new JpegScaler()
     scaler.setQuality(quality)
     activeScalers.add(scaler)
-    const minIntervalMs = quality === 'full' ? 0 : 50
+    const adaptive = quality === 'auto' ? new AdaptiveStreamController() : null
+    const minIntervalMs = () => (adaptive ? adaptive.spec().minIntervalMs : quality === 'full' ? 0 : 50)
 
     let buf: Buffer = Buffer.alloc(0)
     let lastRaw: Buffer | null = null
     let pendingRaw: Buffer | null = null
     let draining = false
+    let drainStartedAt = 0
     let lastEmitAt = 0
     let paceTimer: ReturnType<typeof setTimeout> | undefined
     let sharpenTimer: ReturnType<typeof setTimeout> | undefined
     let closed = false
+
+    const syncAdaptiveTier = (): void => {
+      if (!adaptive) return
+      scaler.setScalePreset(adaptive.spec().scalePreset)
+    }
 
     const writePart = (jpeg: Buffer, scaled: boolean, duoInner: boolean): void => {
       if (closed || res.destroyed || !res.headersSent) return
       const hdr =
         `--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ${jpeg.length}\r\n` +
         (scaled ? 'X-Scaled: 1\r\n' : '') +
+        (adaptive ? `X-Adaptive-Tier: ${adaptive.spec().tier}\r\n` : '') +
         (isFoldable ? `X-Duo-Inner: ${duoInner ? 1 : 0}\r\n` : '') +
         '\r\n'
       const ok1 = res.write(hdr)
       const ok2 = res.write(jpeg)
       const ok3 = res.write('\r\n')
-      lastEmitAt = Date.now()
-      if (!ok1 || !ok2 || !ok3) draining = true
+      const now = Date.now()
+      lastEmitAt = now
+      if (!ok1 || !ok2 || !ok3) {
+        draining = true
+        drainStartedAt = now
+      } else if (adaptive && adaptive.noteCleanFrame(now)) {
+        syncAdaptiveTier()
+      }
     }
 
     const emitFrame = (raw: Buffer): void => {
@@ -734,10 +748,10 @@ export async function startBridgeServer(config: BridgeServerConfig): Promise<Bri
         if (closed || res.destroyed) return
         writePart(ready, ready !== raw, duoInner)
       })
-      if (quality === 'auto') {
+      if (adaptive && adaptive.spec().allowRawSharpen) {
         sharpenTimer = setTimeout(() => {
           sharpenTimer = undefined
-          if (!closed && !res.destroyed && !draining && lastRaw === raw) {
+          if (!closed && !res.destroyed && !draining && lastRaw === raw && adaptive.spec().allowRawSharpen) {
             writePart(raw, false, duoInner)
           }
         }, 320)
@@ -746,8 +760,16 @@ export async function startBridgeServer(config: BridgeServerConfig): Promise<Bri
     }
 
     const pumpPending = (): void => {
-      if (closed || res.destroyed || draining || !pendingRaw) return
-      const wait = minIntervalMs > 0 ? minIntervalMs - (Date.now() - lastEmitAt) : 0
+      if (closed || res.destroyed || !pendingRaw) return
+      if (draining) {
+        // Another frame arrived while the socket is still backpressured: note congestion for adaptive scaling.
+        if (adaptive && adaptive.noteCongestion(Date.now() - drainStartedAt)) {
+          syncAdaptiveTier()
+        }
+        return
+      }
+      const gap = minIntervalMs()
+      const wait = gap > 0 ? gap - (Date.now() - lastEmitAt) : 0
       if (wait > 0) {
         if (!paceTimer) {
           paceTimer = setTimeout(() => {
@@ -764,7 +786,12 @@ export async function startBridgeServer(config: BridgeServerConfig): Promise<Bri
     }
 
     res.on('drain', () => {
+      const drainMs = drainStartedAt > 0 ? Date.now() - drainStartedAt : 0
       draining = false
+      drainStartedAt = 0
+      if (adaptive && drainMs >= 80 && adaptive.noteCongestion(drainMs)) {
+        syncAdaptiveTier()
+      }
       pumpPending()
     })
 
@@ -779,6 +806,7 @@ export async function startBridgeServer(config: BridgeServerConfig): Promise<Bri
       res.writeHead(200, {
         'content-type': 'multipart/x-mixed-replace; boundary=frame',
         'cache-control': 'no-cache, no-store',
+        'x-accel-buffering': 'no',
         connection: 'keep-alive'
       })
       upRes.on('data', (chunk: Buffer) => {

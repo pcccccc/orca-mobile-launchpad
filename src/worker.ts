@@ -1670,12 +1670,18 @@ export default function activate(orca: OrcaWorkerApi): void {
       localPath = join(dir, `${hash}-${basename(filePath)}`)
       await writeFile(localPath, content, 'utf8')
     }
-    // `open -t` opens `.log`/`.ips` reliably in the default text editor on macOS
-    // (modern Console.app silently ignores temp `.log` files outside ~/Library/Logs).
+    // Modern Console.app renders `.ips` crash reports well, but silently ignores temp `.log`
+    // build logs outside ~/Library/Logs, so open build logs in the default text editor (`open -t`).
     if (process.platform === 'darwin') {
-      await exec('open', ['-t', localPath]).catch(() => exec('open', [localPath]))
+      if (kind === 'crash') {
+        await exec('open', ['-a', 'Console', localPath])
+          .catch(() => exec('open', ['-t', localPath]))
+          .catch(() => exec('open', [localPath]))
+      } else {
+        await exec('open', ['-t', localPath]).catch(() => exec('open', [localPath]))
+      }
     } else {
-      await exec('xdg-open', [localPath]).catch(() => exec('open', [localPath]))
+      await exec('xdg-open', [localPath])
     }
     return { opened: true, path: localPath }
   })

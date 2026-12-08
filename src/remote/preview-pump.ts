@@ -4,6 +4,7 @@
 // budgeted cleanly inside Orca's 200 posts / 10s limit so `orca.plugin.request` is NEVER exhausted
 // by frame traffic), and disconnects automatically when no panel is visible.
 import { request as httpRequest, type ClientRequest } from 'node:http'
+import { request as httpsRequest } from 'node:https'
 import type { AppleOsFamily, Platform } from '../types'
 import { JpegScaler, readJpegSize, type PreviewQuality } from './jpeg-scaler'
 
@@ -368,7 +369,8 @@ export class PreviewStreamPump {
     this.streamStartedAt = Date.now()
     const sep = this.target.previewUrl.includes('?') ? '&' : '?'
     const streamUrl = `${this.target.previewUrl}/stream${sep}q=${encodeURIComponent(this.scaler.quality())}`
-    const req = httpRequest(streamUrl, (res) => {
+    const requestFn = streamUrl.startsWith('https://') ? httpsRequest : httpRequest
+    const req = requestFn(streamUrl, (res) => {
       if (res.statusCode === 404 || res.statusCode === 410) {
         res.resume()
         this.handleExpiredSession()
@@ -465,6 +467,9 @@ export class PreviewStreamPump {
       })
     })
     this.streamReq = req
+    req.on('socket', (sock) => {
+      sock.setKeepAlive(true, 15_000)
+    })
     req.on('error', (err) => {
       if (this.streamReq === req) this.streamReq = null
       this.lastError = err.message

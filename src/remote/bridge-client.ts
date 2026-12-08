@@ -35,7 +35,7 @@ export class BridgeClient implements RemoteBackend {
     const res = await fetch(`${this.baseUrl}/health`, {
       method: 'GET',
       headers: this.headers(),
-      signal: AbortSignal.timeout(2_500)
+      signal: AbortSignal.timeout(5_000)
     })
     if (res.status === 401) {
       throw new RemoteAuthError(

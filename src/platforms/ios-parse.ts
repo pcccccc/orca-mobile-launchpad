@@ -81,7 +81,8 @@ export function parseDevicectlDevices(json: string): Device[] {
     const conn = d.properties?.connection ?? d.connectionProperties ?? {}
     const legacyConn = d.connectionProperties ?? {}
     const transportType = conn.transportType ?? legacyConn.transportType
-    const tunnelState = ('state' in conn ? conn.state : undefined) ?? legacyConn.tunnelState
+    // Read connection-level state (`properties.connection.state`, not `properties.state`).
+    const connState = ('state' in conn ? conn.state : undefined) ?? legacyConn.tunnelState
     const pairingState = conn.pairingState ?? legacyConn.pairingState
     const transport =
       transportType === 'wired'
@@ -96,7 +97,7 @@ export function parseDevicectlDevices(json: string): Device[] {
       isDeveloperModeDisabled(devState?.developerModeStatus) ||
       isDeveloperModeDisabled(legacyDev.developerModeStatus)
     const unpaired = Boolean(pairingState && pairingState !== 'paired')
-    const reachable = tunnelState === 'connected' || transport !== undefined
+    const reachable = connState === 'connected' || (transport !== undefined && connState !== 'unavailable')
     const connected = reachable && !devModeDisabled && !unpaired
     const unavailableReason = connected
       ? undefined
@@ -265,13 +266,26 @@ export function parseWorkspaceProjects(xml: string, workspacePath: string): stri
 }
 
 /** Extracts target names (and `.app` targets) from a `project.pbxproj` file as an instant
- *  fallback when no `.xcscheme` files exist on disk and `xcodebuild -list` is slow or fails. */
+ *  fallback when no `.xcscheme` files exist on disk and `xcodebuild -list` is slow or fails.
+ *  Indentation-agnostic (handles Xcode, XcodeGen, and Tuist). */
 export function parsePbxprojTargets(pbxproj: string): { schemes: string[]; appSchemes: string[] } {
   const schemes = new Set<string>()
   const appSchemes = new Set<string>()
-  const blockRe = /isa\s*=\s*PBXNativeTarget\s*;([\s\S]*?)\n\t\t\};/g
-  for (const m of pbxproj.matchAll(blockRe)) {
-    const body = m[1] ?? ''
+  const secMatch = /\/\*\s*Begin PBXNativeTarget section\s*\*\/([\s\S]*?)\/\*\s*End PBXNativeTarget section\s*\*\//.exec(
+    pbxproj
+  )
+  const region = secMatch?.[1] ?? pbxproj
+  const isaRe = /\bisa\s*=\s*PBXNativeTarget\s*;/g
+  for (const m of region.matchAll(isaRe)) {
+    const start = m.index ?? 0
+    let depth = 1
+    let end = start + m[0].length
+    while (end < region.length && depth > 0) {
+      const ch = region[end++]
+      if (ch === '{') depth++
+      else if (ch === '}') depth--
+    }
+    const body = region.slice(start, end)
     const nameMatch = /\bname\s*=\s*(?:"([^"]+)"|([^\s;]+))\s*;/.exec(body)
     const name = (nameMatch?.[1] ?? nameMatch?.[2])?.trim()
     if (!name) continue

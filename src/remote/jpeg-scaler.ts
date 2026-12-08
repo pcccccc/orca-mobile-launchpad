@@ -11,6 +11,73 @@ import { exec } from '../exec'
 import { workDir } from '../platforms/runner'
 
 export type PreviewQuality = 'auto' | 'fast' | 'hd' | 'full'
+export type ScalePreset = PreviewQuality | 'low'
+
+export type AdaptiveTier = 0 | 1 | 2
+
+export type AdaptiveTierSpec = {
+  tier: AdaptiveTier
+  scalePreset: ScalePreset
+  minIntervalMs: number
+  allowRawSharpen: boolean
+}
+
+const ADAPTIVE_TIERS: readonly AdaptiveTierSpec[] = [
+  // Tier 0 (LAN / fast Wi-Fi): 720p motion (~54 KB, 20fps cap) + native Full Retina settle sharpen.
+  { tier: 0, scalePreset: 'auto', minIntervalMs: 50, allowRawSharpen: true },
+  // Tier 1 (moderate WAN / VPN / 5G): 560p motion (~33 KB, ~14fps cap), skip 500 KB raw sharpen bursts.
+  { tier: 1, scalePreset: 'fast', minIntervalMs: 70, allowRawSharpen: false },
+  // Tier 2 (congested WAN / cellular / DERP relay): 420p motion (~15 KB, ~9.5fps cap, ~1.1 Mbps).
+  { tier: 2, scalePreset: 'low', minIntervalMs: 105, allowRawSharpen: false }
+]
+
+/**
+ * Congestion controller for `auto` MJPEG streams. Steps resolution & frame rate down quickly when
+ * TCP backpressure or slow socket drains indicate a constrained WAN/cellular link, and recovers
+ * gently after sustained clean delivery.
+ */
+export class AdaptiveStreamController {
+  private tier: AdaptiveTier = 0
+  private stallTimes: number[] = []
+  private lastStepDownAt = 0
+  private lastCongestionAt = 0
+  private cleanFrames = 0
+
+  spec(): AdaptiveTierSpec {
+    return ADAPTIVE_TIERS[this.tier]!
+  }
+
+  /** Record either a dropped frame under backpressure or a completed socket drain. Returns true if tier changed. */
+  noteCongestion(drainMs: number, now = Date.now()): boolean {
+    this.lastCongestionAt = now
+    this.cleanFrames = 0
+    this.stallTimes = this.stallTimes.filter((t) => now - t <= 3_000)
+    this.stallTimes.push(now)
+    const severe = drainMs >= 160
+    const repeated = this.stallTimes.length >= 2
+    if (this.tier < 2 && (severe || repeated) && now - this.lastStepDownAt >= 1_500) {
+      this.tier = (this.tier + 1) as AdaptiveTier
+      this.lastStepDownAt = now
+      this.stallTimes = []
+      return true
+    }
+    return false
+  }
+
+  /** Record a frame written cleanly without backpressure. Gently recovers one tier after 8s of smooth flow. */
+  noteCleanFrame(now = Date.now()): boolean {
+    if (this.tier === 0) return false
+    this.cleanFrames++
+    if (this.cleanFrames >= 12 && now - this.lastCongestionAt >= 8_000) {
+      this.tier = (this.tier - 1) as AdaptiveTier
+      this.cleanFrames = 0
+      this.lastCongestionAt = now
+      this.stallTimes = []
+      return true
+    }
+    return false
+  }
+}
 
 /** Reads width/height from a JPEG SOF marker in <0.02ms without decoding pixels. */
 export function readJpegSize(buf: Buffer): { width: number; height: number } | null {
@@ -52,12 +119,14 @@ type QualitySpec = {
   minBytes: number
 }
 
-const QUALITY_SPECS: Record<Exclude<PreviewQuality, 'full'>, QualitySpec> = {
+const QUALITY_SPECS: Record<Exclude<ScalePreset, 'full'>, QualitySpec> = {
   // Balanced 720p (~54 KB, ~12 ms, ~7.8 Mbps at 18fps, 1 single IPC post) during motion;
   // snaps to native Full Retina once the screen settles.
   auto: { maxPx: 720, quality: 0.68, subsample: 2, minBytes: 75_000 },
   // Ultra-light 560p (~33 KB, 5 ms, ~4.5 Mbps at 18fps) for internet / VPN / cellular links.
   fast: { maxPx: 560, quality: 0.62, subsample: 4, minBytes: 45_000 },
+  // Congested WAN / cellular / DERP relay tier (~15 KB, ~1.1 Mbps at 10fps).
+  low: { maxPx: 420, quality: 0.50, subsample: 4, minBytes: 22_000 },
   // Crisp 1080p (~105 KB, ~15 ms, 1 single IPC post) for high-detail inspection.
   hd: { maxPx: 1080, quality: 0.78, subsample: 2, minBytes: 140_000 }
 }
@@ -164,8 +233,9 @@ async function resolveBinary(): Promise<string | null> {
 
 export class JpegScaler {
   private proc: ChildProcessByStdio<Writable, Readable, null> | null = null
-  private procPreset: PreviewQuality | null = null
+  private procPreset: ScalePreset | null = null
   private preset: PreviewQuality = 'auto'
+  private scalePreset: ScalePreset = 'auto'
   private outBuf: Buffer = Buffer.alloc(0)
   private inFlight: ((buf: Buffer) => void) | null = null
   private pending: Buffer | null = null
@@ -173,8 +243,16 @@ export class JpegScaler {
   private closed = false
 
   setQuality(preset: PreviewQuality): void {
-    if (this.preset === preset) return
+    if (this.preset === preset && this.scalePreset === preset) return
     this.preset = preset
+    this.scalePreset = preset
+    this.resetProc()
+  }
+
+  /** Overrides the active encoding tier (e.g. stepping `auto` down to `fast` or `low` under WAN congestion). */
+  setScalePreset(preset: ScalePreset): void {
+    if (this.scalePreset === preset) return
+    this.scalePreset = preset
     this.resetProc()
   }
 
@@ -189,8 +267,8 @@ export class JpegScaler {
 
   /** Returns true when a raw JPEG should be downscaled under the active preset. */
   shouldScale(jpeg: Buffer): boolean {
-    if (this.preset === 'full') return false
-    return jpeg.length > QUALITY_SPECS[this.preset].minBytes
+    if (this.scalePreset === 'full') return false
+    return jpeg.length > QUALITY_SPECS[this.scalePreset].minBytes
   }
 
   /**
@@ -217,12 +295,12 @@ export class JpegScaler {
   }
 
   private ensureProc(): ChildProcessByStdio<Writable, Readable, null> | null {
-    if (this.closed || !cachedBinaryPath || this.preset === 'full') return null
-    if (this.proc && this.procPreset === this.preset && !this.proc.killed && this.proc.exitCode === null) {
+    if (this.closed || !cachedBinaryPath || this.scalePreset === 'full') return null
+    if (this.proc && this.procPreset === this.scalePreset && !this.proc.killed && this.proc.exitCode === null) {
       return this.proc
     }
     this.resetProc()
-    const spec = QUALITY_SPECS[this.preset]
+    const spec = QUALITY_SPECS[this.scalePreset]
     try {
       const child = spawn(
         cachedBinaryPath,
@@ -230,7 +308,7 @@ export class JpegScaler {
         { stdio: ['pipe', 'pipe', 'ignore'] }
       )
       this.outBuf = Buffer.alloc(0)
-      this.procPreset = this.preset
+      this.procPreset = this.scalePreset
       child.stdin.on('error', () => {
         if (this.proc === child) this.resetProc()
       })

@@ -5,11 +5,13 @@ import { join } from 'node:path'
 import { assert, test } from 'orca/testing'
 import { BridgeClient } from './bridge-client'
 import { startBridgeServer } from './bridge-server'
+import { AdaptiveStreamController } from './jpeg-scaler'
 import { RemoteManager } from './manager'
 import { PreviewStreamPump } from './preview-pump'
 import {
   DEFAULT_BRIDGE_PORT,
   RemoteAuthError,
+  isRelayHost,
   parseHostOverrides,
   resolveRemoteTarget,
   type RemoteBackend,
@@ -456,4 +458,86 @@ test('PreviewStreamPump triggers onExpired and clears dead session on HTTP 404',
   } finally {
     await new Promise<void>((resolve) => deadServer.close(() => resolve()))
   }
+})
+
+test('AdaptiveStreamController steps down under WAN congestion and recovers cleanly', () => {
+  const ctrl = new AdaptiveStreamController()
+  assert.equal(ctrl.spec().tier, 0)
+  assert.equal(ctrl.spec().scalePreset, 'auto')
+  assert.equal(ctrl.spec().allowRawSharpen, true)
+
+  // Single mild stall does not step down yet; second stall within 3s drops to tier 1 (560p).
+  assert.equal(ctrl.noteCongestion(90, 2_000), false)
+  assert.equal(ctrl.noteCongestion(95, 2_500), true)
+  assert.equal(ctrl.spec().tier, 1)
+  assert.equal(ctrl.spec().scalePreset, 'fast')
+  assert.equal(ctrl.spec().allowRawSharpen, false)
+
+  // Cooldown suppresses immediate plunge; severe drain after 1.5s drops to tier 2 (420p).
+  assert.equal(ctrl.noteCongestion(200, 3_000), false)
+  assert.equal(ctrl.noteCongestion(200, 4_200), true)
+  assert.equal(ctrl.spec().tier, 2)
+  assert.equal(ctrl.spec().scalePreset, 'low')
+  assert.equal(ctrl.spec().minIntervalMs, 105)
+
+  // Clean frames recover one tier at a time after 8s of smooth flow.
+  let t = 4_500
+  for (let i = 0; i < 11; i++) {
+    t += 500
+    assert.equal(ctrl.noteCleanFrame(t), false)
+  }
+  assert.equal(ctrl.noteCleanFrame(12_300), true)
+  assert.equal(ctrl.spec().tier, 1)
+  assert.equal(ctrl.spec().scalePreset, 'fast')
+
+  for (let i = 0; i < 11; i++) {
+    assert.equal(ctrl.noteCleanFrame(13_000 + i * 500), false)
+  }
+  assert.equal(ctrl.noteCleanFrame(20_500), true)
+  assert.equal(ctrl.spec().tier, 0)
+  assert.equal(ctrl.spec().allowRawSharpen, true)
+})
+
+test('isRelayHost and RemoteManager guide users when paired via Orca Relay', async () => {
+  assert.equal(isRelayHost('relay.orca.sh'), true)
+  assert.equal(isRelayHost('us-west.relay.example.com'), true)
+  assert.equal(isRelayHost('ws-relay-01.orca.dev'), true)
+  assert.equal(isRelayHost('mac-mini.ts.net'), false)
+  assert.equal(isRelayHost('10.55.0.2'), false)
+
+  const env = { id: 'env-relay', name: 'Office Mac', host: 'relay.orca.sh' }
+  const settings: RemoteSettings = {
+    bridgePort: 47821,
+    bridgeToken: 'tok',
+    sshFallback: true,
+    sshUser: '',
+    hosts: ''
+  }
+  const resolved = resolveRemoteTarget(env, settings)
+  assert.equal(resolved.viaRelay, true)
+  assert.equal(resolved.bridgeUrl, undefined)
+  assert.equal(resolved.sshTarget, undefined)
+
+  // Should fail immediately with Tailscale/HTTPS guidance without attempting a pointless probe.
+  let probed = false
+  const mgr = new RemoteManager(async () => settings, {
+    createBridge: () =>
+      stubBackend('bridge', async () => {
+        probed = true
+      }),
+    createSsh: () =>
+      stubBackend('ssh', async () => {
+        probed = true
+      })
+  })
+  await assert.rejects(() => mgr.resolve(env), /Orca Relay.*Tailscale\/WireGuard.*https:\/\//i)
+  assert.equal(probed, false)
+
+  // Explicit HTTPS bridge override bypasses relay guard and connects cleanly.
+  const overridden = resolveRemoteTarget(env, {
+    ...settings,
+    hosts: JSON.stringify({ 'env-relay': { bridgeUrl: 'https://office-mac.ts.net' } })
+  })
+  assert.equal(overridden.viaRelay, undefined)
+  assert.equal(overridden.bridgeUrl, 'https://office-mac.ts.net')
 })
